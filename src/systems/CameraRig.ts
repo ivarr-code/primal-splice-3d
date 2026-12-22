@@ -151,6 +151,27 @@ export class CameraRig {
     this.camera.lookAt(this.currentLookTarget);
   }
 
+  /** Computes the exact desired behind-the-back TPS camera position & lookAt target (used by MutationCutscene return glide). */
+  getDesiredPose(
+    targetPosition: THREE.Vector3,
+    outPos: THREE.Vector3,
+    outLookAt: THREE.Vector3,
+  ): void {
+    const scale = this.targetScaleFactor;
+    const dist = this.baseDistance * this.targetZoom * scale;
+    const horizDist = Math.cos(this.currentPitch) * dist;
+    const vertDist = Math.sin(this.currentPitch) * dist;
+
+    const lookY = targetPosition.y + 1.55 * scale;
+    const camX = targetPosition.x - Math.sin(this.currentYaw) * horizDist;
+    const camZ = targetPosition.z - Math.cos(this.currentYaw) * horizDist;
+    const groundAtCam = Math.max(getHeight(camX, camZ), WATER_LEVEL);
+    const camY = Math.max(lookY + vertDist, groundAtCam + 1.25);
+
+    outPos.set(camX, camY, camZ);
+    outLookAt.set(targetPosition.x, lookY, targetPosition.z);
+  }
+
   snapToTarget(targetPosition: THREE.Vector3): void {
     this.initialized = false;
     this.currentYaw = this.targetYaw;

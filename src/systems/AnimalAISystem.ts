@@ -63,6 +63,12 @@ export class AnimalAISystem {
       if (animal.attackCooldownTimer > 0) {
         animal.attackCooldownTimer = Math.max(0, animal.attackCooldownTimer - dt);
       }
+      if (animal.slowTimer > 0) {
+        animal.slowTimer = Math.max(0, animal.slowTimer - dt);
+      }
+      if (animal.armorShredTimer > 0) {
+        animal.armorShredTimer = Math.max(0, animal.armorShredTimer - dt);
+      }
       if (animal.data.isBoss && animal.aoeCooldownTimer > 0) {
         animal.aoeCooldownTimer = Math.max(0, animal.aoeCooldownTimer - dt);
       }
@@ -93,8 +99,9 @@ export class AnimalAISystem {
       const toHomeZ = animal.homePos.z - az;
       const distFromHome = Math.hypot(toHomeX, toHomeZ);
 
-      const { behavior, detectRadius: baseDetectRadius, attackRange, speed, collisionRadius } =
+      const { behavior, detectRadius: baseDetectRadius, attackRange, speed: baseSpeed, collisionRadius } =
         animal.data;
+      const speed = animal.slowTimer > 0 ? baseSpeed * 0.55 : baseSpeed;
       // Predators gain +20% detection radius at night (risk vs +25% night XP reward)
       const detectRadius =
         isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;

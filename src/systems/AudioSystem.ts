@@ -72,6 +72,8 @@ export class AudioSystem {
       }),
       this.events.on('mutation:duplicate', () => this.playDuplicateHeal()),
       this.events.on('mutation:purgeRequired', () => this.playPurgeWhoosh()),
+      this.events.on('mutation:agonySfx', ({ fast }) => this.playMutationAgony(fast)),
+      this.events.on('mutation:roarSfx', ({ tier, isApex }) => this.playMutationRoar(tier, isApex)),
       this.events.on('skill:used', ({ animal }) => this.playSkillSfx(animal.id)),
       this.events.on('player:died', () => this.playDefeatTone()),
       this.events.on('time:phaseChanged', ({ isNight }) => {
@@ -367,12 +369,40 @@ export class AudioSystem {
     this.playMutationArpeggio(withSynergy);
   }
 
+  private playMutationAgony(fast: boolean): void {
+    if (!this.canPlay()) return;
+    // Heavy double heartbeat thump + tense organic distortion groan
+    this.playTone('sine', 96, 38, 0.2, 0.42, 0);
+    this.playTone('sine', 84, 34, 0.18, 0.36, 0.22);
+    if (!fast) {
+      this.playTone('sine', 102, 36, 0.2, 0.44, 0.56);
+      this.playTone('sine', 88, 32, 0.2, 0.38, 0.76);
+    }
+    this.playTone('sawtooth', 148, 86, fast ? 0.34 : 0.78, 0.15, 0.05);
+    this.playNoiseBurst(fast ? 0.28 : 0.62, 680, 190, 0.18, 'bandpass');
+  }
+
+  private playMutationRoar(tier: 1 | 2 | 3, isApex: boolean): void {
+    if (!this.canPlay()) return;
+    // Primal resonant beast roar + evolutionary power chord
+    const baseFreq = tier === 3 || isApex ? 115 : tier === 2 ? 145 : 175;
+    this.playTone('sawtooth', baseFreq * 1.4, baseFreq * 0.62, 0.42, 0.28, 0);
+    this.playTone('sine', baseFreq, baseFreq * 0.5, 0.46, 0.36, 0);
+    this.playNoiseBurst(0.32, 1600, 340, 0.28, 'bandpass');
+    if (isApex || tier === 3) {
+      this.playTone('triangle', 440, 659.25, 0.42, 0.18, 0.08);
+    }
+  }
+
   private playSkillSfx(animalId: AnimalId): void {
     if (!this.canPlay()) return;
     switch (animalId) {
       case 'rabbit':
       case 'eagle':
-        // Agile dash / aerial leap whoosh
+      case 'frog':
+      case 'fox':
+      case 'owl':
+        // Agile dash / aerial leap / phantom swoop whoosh
         this.playNoiseBurst(0.18, 600, 2200, 0.22, 'bandpass');
         this.playTone('sine', 300, 740, 0.16, 0.16);
         break;
@@ -383,26 +413,33 @@ export class AudioSystem {
         this.playTone('triangle', 165, 290, 0.2, 0.24);
         break;
       case 'cobra':
-        // Venom Spit ranged acid hiss + resonant pop
+      case 'komodo':
+        // Venom Spit / Septic Bite toxic hiss + resonant pop
         this.playNoiseBurst(0.16, 3400, 900, 0.24, 'bandpass');
         this.playTone('sine', 780, 310, 0.14, 0.18, 0.01);
         this.playTone('triangle', 520, 960, 0.09, 0.12, 0.06);
         break;
       case 'rhino':
-        // Quake Stomp deep heavy earth slam
+      case 'gorilla':
+      case 'hippo':
+        // Quake Stomp / Chest Slam / River Crush heavy slam
         this.playTone('sine', 120, 36, 0.34, 0.42);
         this.playNoiseBurst(0.24, 650, 120, 0.3, 'lowpass');
         break;
       case 'turtle':
-        // Resonant armored shield shimmer
+      case 'panther':
+        // Shield shimmer / Shadow Stalk stealth cloak
         this.playTone('sine', 392, 523.25, 0.35, 0.22, 0);
         this.playTone('triangle', 784, 784, 0.4, 0.14, 0.04);
         break;
       case 'wolf':
       case 'bear':
-        // Fierce bite / heavy claw cleave
-        this.playTone('sawtooth', 220, 82, 0.18, 0.22);
-        this.playNoiseBurst(0.16, 1800, 320, 0.28, 'bandpass');
+      case 'tiger':
+      case 'crocodile':
+      case 'lion':
+        // Fierce bite / heavy claw cleave / lion sovereign roar
+        this.playTone('sawtooth', 220, 82, 0.22, 0.24);
+        this.playNoiseBurst(0.18, 1800, 320, 0.28, 'bandpass');
         break;
       case 'scorpion':
         // Sharp venomous sting pierce

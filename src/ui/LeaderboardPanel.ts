@@ -122,6 +122,8 @@ export class LeaderboardPanel {
   private readonly shakeToggleBtnEl: HTMLButtonElement;
   private readonly gfxNormalBtnEl: HTMLButtonElement;
   private readonly gfxLowBtnEl: HTMLButtonElement;
+  private readonly cutsceneFullBtnEl: HTMLButtonElement;
+  private readonly cutsceneFastBtnEl: HTMLButtonElement;
   private readonly settingsCloseBtnEl: HTMLButtonElement;
 
   private readonly gameOverOverlayEl: HTMLElement;
@@ -146,6 +148,7 @@ export class LeaderboardPanel {
     cameraSensitivity: 1.0,
     cameraShake: true,
     graphicsMode: 'normal',
+    cutsceneMode: 'full',
   };
 
   constructor(
@@ -393,7 +396,39 @@ export class LeaderboardPanel {
     gfxSeg.append(this.gfxNormalBtnEl, this.gfxLowBtnEl);
     gfxGroup.append(gfxLabelWrap, gfxSeg);
 
-    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup);
+    // Setting 4: Mutation Cutscene Mode (Penuh vs Cepat)
+    const cutGroup = document.createElement('div');
+    cutGroup.className = 'setting-item';
+    const cutLabelWrap = document.createElement('div');
+    cutLabelWrap.innerHTML =
+      '<div class="setting-label">Cutscene Mutasi</div><div class="setting-hint">Penuh (~2.4d sinematik) atau Cepat (~1.0d)</div>';
+    const cutSeg = document.createElement('div');
+    cutSeg.className = 'setting-segment';
+
+    this.cutsceneFullBtnEl = document.createElement('button');
+    this.cutsceneFullBtnEl.type = 'button';
+    this.cutsceneFullBtnEl.className = 'segment-btn is-active';
+    this.cutsceneFullBtnEl.textContent = 'Penuh';
+    this.cutsceneFullBtnEl.addEventListener('click', () => {
+      this.currentSettings = { ...this.currentSettings, cutsceneMode: 'full' };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+
+    this.cutsceneFastBtnEl = document.createElement('button');
+    this.cutsceneFastBtnEl.type = 'button';
+    this.cutsceneFastBtnEl.className = 'segment-btn';
+    this.cutsceneFastBtnEl.textContent = 'Cepat';
+    this.cutsceneFastBtnEl.addEventListener('click', () => {
+      this.currentSettings = { ...this.currentSettings, cutsceneMode: 'fast' };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+
+    cutSeg.append(this.cutsceneFullBtnEl, this.cutsceneFastBtnEl);
+    cutGroup.append(cutLabelWrap, cutSeg);
+
+    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup, cutGroup);
     this.settingsOverlayEl.appendChild(settingsDialog);
 
     // 3. Upgraded "Tumbang" Game Over Overlay
@@ -550,6 +585,10 @@ export class LeaderboardPanel {
     const isLow = this.currentSettings.graphicsMode === 'low';
     this.gfxNormalBtnEl.classList.toggle('is-active', !isLow);
     this.gfxLowBtnEl.classList.toggle('is-active', isLow);
+
+    const isFast = this.currentSettings.cutsceneMode === 'fast';
+    this.cutsceneFullBtnEl.classList.toggle('is-active', !isFast);
+    this.cutsceneFastBtnEl.classList.toggle('is-active', isFast);
   }
 
   showStartScreen(savedRun: SaveSnapshot | null): void {

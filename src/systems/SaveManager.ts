@@ -1,6 +1,6 @@
 import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
 import { PLAYABLE_RADIUS } from '../data/biomes';
-import type { EventBus, GameSettings, GraphicsMode } from '../core/EventBus';
+import type { CutsceneMode, EventBus, GameSettings, GraphicsMode } from '../core/EventBus';
 
 export const SAVE_STORAGE_KEY = 'primal_splice_save_v1';
 const PLAYER_NAME_KEY = 'primal_splice_player_name_v1';
@@ -10,6 +10,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   cameraSensitivity: 1.0,
   cameraShake: true,
   graphicsMode: 'normal',
+  cutsceneMode: 'full',
 };
 
 export interface SaveSnapshot {
@@ -107,10 +108,15 @@ export class SaveManager {
         parsed.graphicsMode === 'low' || parsed.graphicsMode === 'normal'
           ? parsed.graphicsMode
           : DEFAULT_GAME_SETTINGS.graphicsMode;
+      const cutscene: CutsceneMode =
+        parsed.cutsceneMode === 'fast' || parsed.cutsceneMode === 'full'
+          ? parsed.cutsceneMode
+          : DEFAULT_GAME_SETTINGS.cutsceneMode;
       return {
         cameraSensitivity: sens,
         cameraShake: shake,
         graphicsMode: graphics,
+        cutsceneMode: cutscene,
       };
     } catch {
       return { ...DEFAULT_GAME_SETTINGS };
@@ -122,6 +128,7 @@ export class SaveManager {
       cameraSensitivity: Math.max(0.5, Math.min(2.0, Math.round(settings.cameraSensitivity * 10) / 10)),
       cameraShake: Boolean(settings.cameraShake),
       graphicsMode: settings.graphicsMode === 'low' ? 'low' : 'normal',
+      cutsceneMode: settings.cutsceneMode === 'fast' ? 'fast' : 'full',
     };
     try {
       window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));

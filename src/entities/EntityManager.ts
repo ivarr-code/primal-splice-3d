@@ -10,7 +10,17 @@ import { PLAYABLE_RADIUS, SPAWN_CLEAR_RADIUS } from '../data/biomes';
 import type { AssetFactory } from '../core/AssetFactory';
 import type { EventBus } from '../core/EventBus';
 import type { CollisionRegistry } from '../world/CollisionRegistry';
-import { getHeight, getTerrainSlope, getWaterDepth } from '../world/TerrainHeight';
+import {
+  getFreshWaterSignedDistance,
+  getHeight,
+  getLakeRadiusAtAngle,
+  getRiverPolyline,
+  getTerrainSlope,
+  getWaterDepth,
+  LAKE_CENTER_X,
+  LAKE_CENTER_Z,
+} from '../world/TerrainHeight';
+import { RUIN_CLUSTERS } from '../world/WorldGenerator';
 import { Animal } from './Animal';
 import { DnaOrb } from './DnaOrb';
 
@@ -566,24 +576,7 @@ export class EntityManager {
     }
 
     // 7. Update impact/absorb particles
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.age += dt;
-      const t = p.age / p.duration;
-      if (t >= 1) {
-        this.particles.splice(i, 1);
-        this.root.remove(p.mesh);
-        p.material.dispose();
-      } else {
-        p.vel.y -= 15.5 * dt;
-        p.mesh.position.addScaledVector(p.vel, dt);
-        p.mesh.rotation.x += p.spin * dt;
-        p.mesh.rotation.y += p.spin * dt;
-        p.material.opacity = 1 - t;
-        const shrink = Math.max(0.05, 1 - t * 0.75);
-        p.mesh.scale.setScalar(shrink);
-      }
-    }
+    this.updateParticlesOnly(dt);
 
     // 8. Tick 90s Boss respawn timers
     for (const [bossId, remaining] of this.bossRespawnTimers) {
@@ -609,6 +602,28 @@ export class EntityManager {
     if (this.respawnCheckTimer >= 2.2) {
       this.respawnCheckTimer = 0;
       this.maintainPopulation(playerPos);
+    }
+  }
+
+  /** Animates burst/vortex particles even while world simulation is paused during MutationCutscene. */
+  updateParticlesOnly(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.age += dt;
+      const t = p.age / p.duration;
+      if (t >= 1) {
+        this.particles.splice(i, 1);
+        this.root.remove(p.mesh);
+        p.material.dispose();
+      } else {
+        p.vel.y -= 15.5 * dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        p.mesh.rotation.x += p.spin * dt;
+        p.mesh.rotation.y += p.spin * dt;
+        p.material.opacity = 1 - t;
+        const shrink = Math.max(0.05, 1 - t * 0.75);
+        p.mesh.scale.setScalar(shrink);
+      }
     }
   }
 
@@ -726,13 +741,49 @@ export class EntityManager {
     const minRSq = species.spawnMinRadius * species.spawnMinRadius;
     const maxRSq = species.spawnMaxRadius * species.spawnMaxRadius;
     const minPlayerSq = minDistFromPlayer * minDistFromPlayer;
+    const habitat = species.habitat ?? 'land';
+    const riverPts = getRiverPolyline();
 
-    for (let attempt = 0; attempt < 36; attempt++) {
+    for (let attempt = 0; attempt < 42; attempt++) {
       let x = 0;
       let z = 0;
 
-      // First 14 attempts bias toward a live ring 36..112 units from player when inside species biome
-      if (preferNearPlayer && !species.isBoss && attempt < 14) {
+      if (habitat === 'water' || habitat === 'shore') {
+        // Spawn amphibious species directly in/along the Natural Lake and Winding River / Estuary
+        const inLake = Math.random() < 0.45;
+        if (inLake) {
+          const theta = Math.random() * Math.PI * 2;
+          const baseRad = getLakeRadiusAtAngle(theta);
+          const rad =
+            habitat === 'shore'
+              ? baseRad + (Math.random() - 0.35) * 5.2
+              : baseRad * (0.25 + Math.random() * 0.78);
+          x = LAKE_CENTER_X + Math.cos(theta) * rad;
+          z = LAKE_CENTER_Z + Math.sin(theta) * rad;
+        } else {
+          const maxPtIdx = habitat === 'shore' ? riverPts.length - 6 : riverPts.length - 2;
+          const pt = riverPts[Math.floor(Math.random() * Math.max(1, maxPtIdx - 1)) + 1];
+          const angle = Math.random() * Math.PI * 2;
+          const offset =
+            habitat === 'shore'
+              ? pt.halfWidth + (Math.random() - 0.35) * 4.5
+              : Math.random() * (pt.halfWidth + 1.5);
+          x = pt.x + Math.cos(angle) * offset;
+          z = pt.z + Math.sin(angle) * offset;
+        }
+      } else if (habitat === 'ruins' && attempt < 26) {
+        // Spawn ruin guardians (owl, gorilla, panther, komodo, lion) near matching-zone ancient ruins
+        const matchingRuins = RUIN_CLUSTERS.filter((c) =>
+          species.biomeZone === 3 ? c.scorched : !c.scorched,
+        );
+        const pool = matchingRuins.length > 0 ? matchingRuins : RUIN_CLUSTERS;
+        const anchor = pool[Math.floor(Math.random() * pool.length)];
+        const a = Math.random() * Math.PI * 2;
+        const dist = 10 + Math.random() * 18;
+        x = anchor.x + Math.cos(a) * dist;
+        z = anchor.z + Math.sin(a) * dist;
+      } else if (preferNearPlayer && !species.isBoss && attempt < 14) {
+        // Distance-aware bias toward active ring 36..112u around player within species biome
         const localAngle = Math.random() * Math.PI * 2;
         const localDist = minDistFromPlayer + 4 + Math.random() * 72;
         x = playerPos.x + Math.cos(localAngle) * localDist;
@@ -754,12 +805,18 @@ export class EntityManager {
       if (pdx * pdx + pdz * pdz < minPlayerSq) continue;
 
       const y = getHeight(x, z);
-      if (y < 0.75) continue;
+      if (habitat === 'water') {
+        if (y < 0.05 || getFreshWaterSignedDistance(x, z) > 3.5) continue;
+      } else if (habitat === 'shore') {
+        const signed = getFreshWaterSignedDistance(x, z);
+        if (y < 0.35 || signed < -2.2 || signed > 5.0) continue;
+      } else {
+        if (y < 0.75) continue;
+        // Avoid spawning non-amphibious terrestrial animals deep inside lake/river
+        if (species.hoverHeight === 0 && getWaterDepth(x, z) > 0.16) continue;
+      }
 
-      // Avoid spawning terrestrial animals deep inside lake/river (they can still wade freely)
-      if (species.hoverHeight === 0 && getWaterDepth(x, z) > 0.16) continue;
-
-      if (species.hoverHeight === 0 && getTerrainSlope(x, z) > 0.36) continue;
+      if (species.hoverHeight === 0 && getTerrainSlope(x, z) > 0.38) continue;
 
       if (this.collisions.hasOverlap(x, z, species.collisionRadius, species.isBoss ? 1.4 : 0.7)) {
         continue;
@@ -768,7 +825,7 @@ export class EntityManager {
       let tooClose = false;
       for (let i = 0; i < this.animals.length; i++) {
         const other = this.animals[i];
-        const minSep = species.collisionRadius + other.data.collisionRadius + 2.6;
+        const minSep = species.collisionRadius + other.data.collisionRadius + 2.4;
         const dx = x - other.position.x;
         const dz = z - other.position.z;
         if (dx * dx + dz * dz < minSep * minSep) {

@@ -62,6 +62,8 @@ export class Animal {
   aoeTargetX = 0;
   aoeTargetZ = 0;
   stunTimer = 0;
+  slowTimer = 0;
+  armorShredTimer = 0;
   lungeVisualTimer = 0;
 
   private readonly rig: AnimalRigParts;
@@ -99,7 +101,8 @@ export class Animal {
   takeDamage(amount: number, dirX: number, dirZ: number, knockbackForce: number): boolean {
     if (!this.alive) return false;
 
-    this.hp = Math.max(0, this.hp - amount);
+    const effectiveAmount = this.armorShredTimer > 0 ? Math.round(amount * 1.3) : amount;
+    this.hp = Math.max(0, this.hp - effectiveAmount);
     this.hitFlashTimer = 0.14;
 
     const knockResistance = this.data.isBoss
@@ -134,6 +137,19 @@ export class Animal {
     if (!this.alive || duration <= 0) return;
     const effective = this.data.isBoss ? duration * 0.45 : duration;
     this.stunTimer = Math.max(this.stunTimer, effective);
+  }
+
+  /** Slows enemy movement speed by 45% (from Silent Swoop / Death Roll). */
+  applySlow(duration: number): void {
+    if (!this.alive || duration <= 0) return;
+    const effective = this.data.isBoss ? duration * 0.6 : duration;
+    this.slowTimer = Math.max(this.slowTimer, effective);
+  }
+
+  /** Shreds enemy defense so incoming damage is increased by +30% (from Septic Bite). */
+  applyArmorShred(duration: number): void {
+    if (!this.alive || duration <= 0) return;
+    this.armorShredTimer = Math.max(this.armorShredTimer, duration);
   }
 
   triggerLungeVisual(): void {
@@ -254,7 +270,7 @@ export class Animal {
       bodyPitch = Math.sin(this.animPhase * 4) * 0.1;
     }
 
-    if (this.data.id === 'eagle') {
+    if (this.data.id === 'eagle' || this.data.id === 'owl') {
       // Continuous wing flapping & gentle hover bob
       const flapSpeed = isTelegraph ? 18 : 8.5 + speedNorm * 4.5;
       this.animPhase += dt * (flapSpeed - (2.6 + speedNorm * 8.5));
@@ -266,7 +282,7 @@ export class Animal {
         this.rig.wings[0].rotation.z = flapAngle;
         this.rig.wings[1].rotation.z = -flapAngle;
       }
-    } else if (this.data.id === 'rabbit') {
+    } else if (this.data.id === 'rabbit' || this.data.id === 'frog') {
       // Hopping cycle
       const hop = Math.max(0, Math.sin(this.animPhase * 1.15)) * 0.42 * speedNorm;
       bodyBobY += hop;
@@ -277,12 +293,16 @@ export class Animal {
       }
     } else {
       // Quadruped / hexapod limb swing
-      const swingAmp = this.data.id === 'turtle' ? 0.32 : this.data.id === 'scorpion' ? 0.45 : 0.62;
+      const swingAmp =
+        this.data.id === 'turtle'
+          ? 0.32
+          : this.data.id === 'scorpion' || this.data.id === 'crocodile' || this.data.id === 'komodo'
+            ? 0.45
+            : 0.62;
       const swing = Math.sin(this.animPhase) * swingAmp * speedNorm;
       bodyBobY += Math.abs(Math.sin(this.animPhase)) * 0.06 * speedNorm;
 
       for (let i = 0; i < this.rig.limbs.length; i++) {
-        // Diagonal leg pairing for natural gait
         const sign = i % 3 === 0 ? 1 : -1;
         this.rig.limbs[i].rotation.x = swing * sign;
       }
@@ -290,11 +310,14 @@ export class Animal {
 
     if (this.rig.tailPivot) {
       if (this.data.id === 'scorpion' || this.data.id === 'boss_emperor_scorpion') {
-        // Tail whips forward during lunge, coils back during telegraph
         this.rig.tailPivot.rotation.x = isTelegraph
           ? -0.35
           : lungeProgress * 0.75 + Math.sin(this.animPhase * 0.5) * 0.08;
-      } else if (this.data.id === 'cobra') {
+      } else if (
+        this.data.id === 'cobra' ||
+        this.data.id === 'crocodile' ||
+        this.data.id === 'komodo'
+      ) {
         this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.4) * 0.42;
       } else {
         this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.2) * 0.25;

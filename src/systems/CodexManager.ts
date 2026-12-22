@@ -19,6 +19,7 @@ export type AchievementId =
   | 'perfect_chimera'
   | 'hard_choice'
   | 'synergy_master'
+  | 'beast_form'
   | 'night_hunter'
   | 'boss_slayer'
   | 'apex_evolution'
@@ -57,6 +58,12 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     icon: '★',
   },
   {
+    id: 'beast_form',
+    title: 'Wujud Buas',
+    description: 'Berubah ke postur buas Quadruped (4 kaki) atau Hunched (kekar).',
+    icon: '🐾',
+  },
+  {
     id: 'night_hunter',
     title: 'Pemburu Malam',
     description: 'Kalahkan 5 hewan pada malam hari dalam satu run.',
@@ -77,7 +84,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
   {
     id: 'genetics_collector',
     title: 'Kolektor Genetika',
-    description: 'Buka seluruh 10 spesies playable di DNA Codex.',
+    description: 'Buka seluruh 20 spesies playable di DNA Codex.',
     icon: '📖',
   },
 ] as const;
@@ -173,8 +180,8 @@ export class CodexManager {
           this.tryUnlockAchievement('hard_choice');
         }
       }),
-      this.events.on('mutation:changed', ({ activeDNA, activeSynergies }) => {
-        this.recordMutationState(activeDNA, activeSynergies);
+      this.events.on('mutation:changed', ({ activeDNA, activeSynergies, stats }) => {
+        this.recordMutationState(activeDNA, activeSynergies, stats.posture);
       }),
     );
   }
@@ -324,6 +331,7 @@ export class CodexManager {
   private recordMutationState(
     activeDNA: readonly AnimalData[],
     activeSynergies: readonly SynergyDef[],
+    posture: string,
   ): void {
     let changed = false;
 
@@ -352,6 +360,9 @@ export class CodexManager {
     }
     if (activeSynergies.length >= 1) {
       this.tryUnlockAchievement('synergy_master');
+    }
+    if (posture === 'quadruped' || posture === 'hunched') {
+      this.tryUnlockAchievement('beast_form');
     }
   }
 

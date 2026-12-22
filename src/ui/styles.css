@@ -2938,3 +2938,186 @@ body,
     display: none;
   }
 }
+
+/* ==================== Phase 9: Painful Mutation Cutscene Overlay ==================== */
+.cutscene-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.22s ease, visibility 0.22s ease;
+}
+
+.cutscene-overlay[hidden] {
+  display: none !important;
+}
+
+.cutscene-overlay.is-visible {
+  visibility: visible;
+  opacity: 1;
+}
+
+.cutscene-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 44%,
+    rgba(139, 18, 56, 0.56) 78%,
+    rgba(76, 11, 78, 0.88) 100%
+  );
+  transition: opacity 0.08s linear;
+}
+
+.cutscene-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+}
+
+.cutscene-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: min(52px, 8.5dvh);
+  background: rgba(5, 8, 14, 0.94);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 max(16px, env(safe-area-inset-right));
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cutscene-bar--top {
+  top: 0;
+  transform: translateY(-100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cutscene-bar--bottom {
+  bottom: 0;
+  transform: translateY(100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cutscene-overlay.is-visible .cutscene-bar--top,
+.cutscene-overlay.is-visible .cutscene-bar--bottom {
+  transform: translateY(0);
+}
+
+.cutscene-skip-btn {
+  pointer-events: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.cutscene-overlay.is-visible .cutscene-skip-btn {
+  pointer-events: auto;
+}
+
+.cutscene-skip-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.cutscene-skip-btn:active {
+  transform: scale(0.95);
+}
+
+.cutscene-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(min(52px, 8.5dvh) + 16px);
+  transform: translate(-50%, 18px) scale(0.94);
+  opacity: 0;
+  min-width: min(320px, 82dvw);
+  max-width: min(460px, 90dvw);
+  padding: 12px 20px;
+  border-radius: 14px;
+  background: rgba(8, 13, 22, 0.86);
+  border: 1.5px solid #5eead4;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cutscene-banner.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.cutscene-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cutscene-action-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: rgba(226, 232, 240, 0.82);
+}
+
+.cutscene-tier-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #09111b;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+
+.cutscene-species-name {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  color: #ffffff;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+}
+
+.cutscene-posture-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: #5eead4;
+  letter-spacing: 0.06em;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .cutscene-bar {
+    height: 34px;
+  }
+
+  .cutscene-banner {
+    bottom: 42px;
+    padding: 8px 16px;
+    gap: 2px;
+  }
+
+  .cutscene-species-name {
+    font-size: 17px;
+  }
+
+  .cutscene-posture-pill {
+    font-size: 10px;
+  }
+}

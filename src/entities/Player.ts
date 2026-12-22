@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { BeastPosture } from '../data/animals';
 import { getBiomeAt, type BiomeConfig } from '../data/biomes';
 import type { AssetFactory, PlayerRigParts, SocketName } from '../core/AssetFactory';
 import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
@@ -20,10 +21,82 @@ const PLAYER_REGEN_RATE = 5.5;
 const PLAYER_ATTACK_COOLDOWN = 0.36;
 const PLAYER_ATTACK_ANIM_DURATION = 0.24;
 
+export type CutscenePoseMode = 'none' | 'agony' | 'roar';
+
+interface PosturePoseConfig {
+  bodyDropY: number;
+  torsoPitch: number;
+  torsoScaleX: number;
+  armScaleY: number;
+  armBasePitch: number;
+  armSplayZ: number;
+  headCounterPitch: number;
+  legBasePitch: number;
+  legSplayZ: number;
+}
+
+const POSTURE_CONFIGS: Readonly<Record<BeastPosture, PosturePoseConfig>> = {
+  humanoid: {
+    bodyDropY: 0,
+    torsoPitch: 0,
+    torsoScaleX: 1.0,
+    armScaleY: 1.0,
+    armBasePitch: 0,
+    armSplayZ: 0.08,
+    headCounterPitch: 0,
+    legBasePitch: 0,
+    legSplayZ: 0,
+  },
+  quadruped: {
+    bodyDropY: -0.18,
+    torsoPitch: 1.22,
+    torsoScaleX: 1.04,
+    armScaleY: 1.28,
+    armBasePitch: -1.2,
+    armSplayZ: 0.06,
+    headCounterPitch: -1.08,
+    legBasePitch: 0.22,
+    legSplayZ: 0.05,
+  },
+  hunched: {
+    bodyDropY: -0.07,
+    torsoPitch: 0.62,
+    torsoScaleX: 1.18,
+    armScaleY: 1.26,
+    armBasePitch: -0.5,
+    armSplayZ: 0.16,
+    headCounterPitch: -0.52,
+    legBasePitch: 0.1,
+    legSplayZ: 0.08,
+  },
+  low_prowl: {
+    bodyDropY: -0.28,
+    torsoPitch: 1.32,
+    torsoScaleX: 1.1,
+    armScaleY: 1.08,
+    armBasePitch: -1.16,
+    armSplayZ: 0.44,
+    headCounterPitch: -1.16,
+    legBasePitch: 0.3,
+    legSplayZ: 0.36,
+  },
+  agile: {
+    bodyDropY: -0.05,
+    torsoPitch: 0.34,
+    torsoScaleX: 0.98,
+    armScaleY: 1.02,
+    armBasePitch: -0.22,
+    armSplayZ: 0.12,
+    headCounterPitch: -0.26,
+    legBasePitch: 0.14,
+    legSplayZ: 0.04,
+  },
+};
+
 /**
- * Controllable base human player with procedural locomotion/idle/melee animation,
- * combat stats, invulnerability frames, out-of-combat HP regeneration,
- * 2D sliding collision resolution, and 5 empty mutation sockets for Phase 3.
+ * Controllable Chimera player supporting 5 dynamically-blended beast postures
+ * (humanoid, quadruped, hunched, low_prowl, agile), procedural gait per posture,
+ * amphibious water locomotion, stealth & attack buffs, and Mutation Cutscene poses.
  */
 export class Player {
   readonly mesh: THREE.Group;
@@ -42,6 +115,12 @@ export class Player {
   dotDurationMult = 1.0;
   dotDamageMult = 1.0;
   knockbackResistance = 0;
+  posture: BeastPosture = 'humanoid';
+  isAmphibious = false;
+  waterSpeedBonus = 0;
+  waterRegenRate = 0;
+  nightDamageMult = 1.0;
+  lifestealPct = 0;
   isDead = false;
 
   private readonly rig: PlayerRigParts;
@@ -55,9 +134,18 @@ export class Player {
   private _waterDepth = 0;
   private currentBiome: BiomeConfig | null = null;
 
-  private chimeraHandles: ChimeraAnimHandles = {};
+  private chimeraHandles: ChimeraAnimHandles = { wings: [], arms: [], swayTails: [] };
   private targetVisualScale = 1.0;
   private currentVisualScale = 1.0;
+
+  // Smoothly interpolated active posture pose parameters
+  private readonly poseCur: PosturePoseConfig = { ...POSTURE_CONFIGS.humanoid };
+
+  // Cutscene pose & elastic socket pop-in
+  private cutscenePose: CutscenePoseMode = 'none';
+  private cutsceneIntensity = 0;
+  private cutsceneClock = 0;
+  private socketPopTimer = 0;
 
   private invulnTimer = 0;
   private timeSinceCombat = PLAYER_REGEN_DELAY;
@@ -67,6 +155,9 @@ export class Player {
   private evolutionGlowTimer = 0;
   private evolutionGlowColor = 0x5eead4;
   private shellGuardTimer = 0;
+  private stealthTimer = 0;
+  private attackBuffTimer = 0;
+  private attackBuffBonus = 0;
   private dashTimer = 0;
   private tailWhipTimer = 0;
   private leapTimer = 0;
@@ -101,6 +192,14 @@ export class Player {
     return this.shellGuardTimer > 0;
   }
 
+  get isStealthed(): boolean {
+    return this.stealthTimer > 0;
+  }
+
+  get effectiveAttackDamage(): number {
+    return Math.round(this.attackDamage * (1 + (this.attackBuffTimer > 0 ? this.attackBuffBonus : 0)));
+  }
+
   get isLeaping(): boolean {
     return this.leapTimer > 0;
   }
@@ -111,6 +210,10 @@ export class Player {
 
   get waterDepth(): number {
     return this._waterDepth;
+  }
+
+  get visualScale(): number {
+    return this.currentVisualScale;
   }
 
   setAttackStyle(style: MutationAttackStyle): void {
@@ -133,6 +236,41 @@ export class Player {
     }
   }
 
+  /** Triggers elastic scale pop-in on all 5 sockets (used at Mutation Cutscene Phase 3 peak). */
+  triggerSocketPop(): void {
+    this.socketPopTimer = 0.42;
+  }
+
+  /** Controls procedural agony tremor & fierce roar pose during Mutation Cutscene. */
+  setCutscenePose(pose: CutscenePoseMode, intensity = 1): void {
+    this.cutscenePose = pose;
+    this.cutsceneIntensity = intensity;
+    if (pose === 'none') {
+      this.cutsceneClock = 0;
+    }
+  }
+
+  /** Animates only the player skeleton & sockets while world simulation is frozen during cutscene. */
+  updateCutsceneAnimation(dt: number): void {
+    this.cutsceneClock += dt;
+    this.evolutionGlowTimer = Math.max(0, this.evolutionGlowTimer - dt);
+    this.updatePostureBlend(dt, 9.5);
+    this.updateSocketPop(dt);
+
+    const scaleAlpha = 1 - Math.exp(-9 * dt);
+    this.currentVisualScale += (this.targetVisualScale - this.currentVisualScale) * scaleAlpha;
+    this.mesh.scale.setScalar(this.currentVisualScale);
+    this.mesh.position.copy(this.position);
+    this.mesh.rotation.y = this._facingYaw;
+
+    this.updateProceduralAnimation(dt);
+    this.updateHitFlashVisual();
+  }
+
+  grantInvulnerability(duration: number): void {
+    this.invulnTimer = Math.max(this.invulnTimer, duration);
+  }
+
   applyComputedStats(stats: ComputedPlayerStats): void {
     const prevMax = this.maxHp;
     this.maxHp = stats.maxHp;
@@ -143,9 +281,14 @@ export class Player {
     this.dotDurationMult = stats.dotDurationMult;
     this.dotDamageMult = stats.dotDamageMult;
     this.knockbackResistance = stats.knockbackResistance;
+    this.posture = stats.posture;
+    this.isAmphibious = stats.isAmphibious;
+    this.waterSpeedBonus = stats.waterSpeedBonus;
+    this.waterRegenRate = stats.waterRegenRate;
+    this.nightDamageMult = stats.nightDamageMult;
+    this.lifestealPct = stats.lifestealPct;
 
     if (!this.isDead) {
-      // Preserve HP ratio & grant bonus HP when Max HP grows
       if (this.maxHp > prevMax) {
         this.hp = Math.min(this.maxHp, this.hp + (this.maxHp - prevMax));
       } else {
@@ -169,7 +312,7 @@ export class Player {
 
   triggerEvolutionGlow(colorHex: number): void {
     this.evolutionGlowColor = colorHex;
-    this.evolutionGlowTimer = 0.45;
+    this.evolutionGlowTimer = 0.55;
   }
 
   activateShellGuard(duration: number): void {
@@ -177,6 +320,26 @@ export class Player {
     if (this.chimeraHandles.shellGuardAura) {
       this.chimeraHandles.shellGuardAura.visible = true;
     }
+  }
+
+  /** Semi-transparent Panther Shadow Stalk stealth (first strike guaranteed Crit). */
+  activateStealth(duration: number): void {
+    this.stealthTimer = Math.max(this.stealthTimer, duration);
+    this.setStealthVisual(true);
+  }
+
+  consumeStealthCrit(): boolean {
+    if (this.stealthTimer <= 0) return false;
+    this.stealthTimer = 0;
+    this.setStealthVisual(false);
+    return true;
+  }
+
+  /** Temporary Sovereign Roar attack buff (+25% for 5s). */
+  activateAttackBuff(bonusPct: number, duration: number): void {
+    this.attackBuffBonus = Math.max(this.attackBuffBonus, bonusPct);
+    this.attackBuffTimer = Math.max(this.attackBuffTimer, duration);
+    this.triggerEvolutionGlow(0xfbbf24);
   }
 
   triggerDash(dirX: number, dirZ: number, speed: number, duration: number, invuln = 0): void {
@@ -223,7 +386,6 @@ export class Player {
     this.timeSinceCombat = 0;
   }
 
-  /** Initiates a melee swing if off cooldown and alive, snapping facing toward aimYaw. */
   tryStartAttack(aimYaw?: number): boolean {
     if (this.isDead || this.attackCooldownTimer > 0 || this.isLeaping) return false;
     this.attackCooldownTimer = PLAYER_ATTACK_COOLDOWN;
@@ -236,16 +398,12 @@ export class Player {
     return true;
   }
 
-  /**
-   * Applies damage after dynamic Armor and Shell Guard mitigation, respecting brief i-frames.
-   * Returns the actual damage applied (0 if blocked by i-frames or dead).
-   */
   takeDamage(amount: number, dirX: number, dirZ: number, knockbackForce: number): number {
     if (this.isDead || this.invulnTimer > 0) return 0;
 
     let mitigated = amount * (1 - this.armor);
     if (this.shellGuardTimer > 0) {
-      mitigated *= 0.4; // Shell Guard cuts incoming damage by 60%
+      mitigated *= 0.4;
     }
     const finalDamage = Math.max(1, Math.round(mitigated));
 
@@ -269,6 +427,9 @@ export class Player {
       this.dashTimer = 0;
       this.leapTimer = 0;
       this.shellGuardTimer = 0;
+      this.stealthTimer = 0;
+      this.attackBuffTimer = 0;
+      this.setStealthVisual(false);
       if (this.chimeraHandles.shellGuardAura) {
         this.chimeraHandles.shellGuardAura.visible = false;
       }
@@ -293,6 +454,10 @@ export class Player {
     this.hitFlashTimer = 0;
     this.evolutionGlowTimer = 0;
     this.shellGuardTimer = 0;
+    this.stealthTimer = 0;
+    this.attackBuffTimer = 0;
+    this.setStealthVisual(false);
+    this.cutscenePose = 'none';
     this.dashTimer = 0;
     this.leapTimer = 0;
     this.onLeapLanded = null;
@@ -301,6 +466,9 @@ export class Player {
     this.timeSinceCombat = PLAYER_REGEN_DELAY;
     this.knockbackVel.set(0, 0);
     this.dashVel.set(0, 0);
+
+    // Snap posture immediately on restore
+    Object.assign(this.poseCur, POSTURE_CONFIGS[this.posture]);
 
     this.xp = Math.max(0, Math.round(xp));
     this.hp = Math.max(1, Math.min(this.maxHp, hp));
@@ -326,10 +494,16 @@ export class Player {
     this.maxHp = 100;
     this.hp = this.maxHp;
     this.xp = 0;
+    this.posture = 'humanoid';
+    Object.assign(this.poseCur, POSTURE_CONFIGS.humanoid);
     this.invulnTimer = 0.6;
     this.hitFlashTimer = 0;
     this.evolutionGlowTimer = 0;
     this.shellGuardTimer = 0;
+    this.stealthTimer = 0;
+    this.attackBuffTimer = 0;
+    this.setStealthVisual(false);
+    this.cutscenePose = 'none';
     this.dashTimer = 0;
     this.leapTimer = 0;
     this.onLeapLanded = null;
@@ -365,6 +539,14 @@ export class Player {
     if (this.hitFlashTimer > 0) this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     if (this.evolutionGlowTimer > 0) this.evolutionGlowTimer = Math.max(0, this.evolutionGlowTimer - dt);
     if (this.tailWhipTimer > 0) this.tailWhipTimer = Math.max(0, this.tailWhipTimer - dt);
+    if (this.attackBuffTimer > 0) {
+      this.attackBuffTimer = Math.max(0, this.attackBuffTimer - dt);
+      if (this.attackBuffTimer <= 0) this.attackBuffBonus = 0;
+    }
+    if (this.stealthTimer > 0) {
+      this.stealthTimer = Math.max(0, this.stealthTimer - dt);
+      if (this.stealthTimer <= 0) this.setStealthVisual(false);
+    }
     if (this.shellGuardTimer > 0) {
       this.shellGuardTimer = Math.max(0, this.shellGuardTimer - dt);
       if (this.shellGuardTimer <= 0 && this.chimeraHandles.shellGuardAura) {
@@ -372,7 +554,9 @@ export class Player {
       }
     }
 
-    // Smooth visual growth scale interpolation (1.0 -> 1.35)
+    this.updatePostureBlend(dt, 7.5);
+    this.updateSocketPop(dt);
+
     const scaleAlpha = 1 - Math.exp(-8 * dt);
     this.currentVisualScale += (this.targetVisualScale - this.currentVisualScale) * scaleAlpha;
     this.mesh.scale.setScalar(this.currentVisualScale);
@@ -387,10 +571,13 @@ export class Player {
 
     this.rig.bodyPivot.rotation.x = 0;
 
-    // Out-of-combat HP regeneration after 6 seconds
+    // Out-of-combat HP regeneration + River Sovereign water HP regen
     this.timeSinceCombat += dt;
-    if (this.timeSinceCombat >= PLAYER_REGEN_DELAY && this.hp < this.maxHp) {
-      this.hp = Math.min(this.maxHp, this.hp + PLAYER_REGEN_RATE * dt);
+    const waterRegen = this._waterDepth > 0.15 ? this.waterRegenRate : 0;
+    const baseRegen = this.timeSinceCombat >= PLAYER_REGEN_DELAY ? PLAYER_REGEN_RATE : 0;
+    const totalRegen = baseRegen + waterRegen;
+    if (totalRegen > 0 && this.hp < this.maxHp) {
+      this.hp = Math.min(this.maxHp, this.hp + totalRegen * dt);
       this.regenEmitAccum += dt;
       if (this.regenEmitAccum >= 0.15 || this.hp >= this.maxHp) {
         this.regenEmitAccum = 0;
@@ -401,7 +588,7 @@ export class Player {
       }
     }
 
-    // Handle Sky Dive parabolic leap override
+    // Handle parabolic leap override (Sky Dive / Leap Lash)
     if (this.leapTimer > 0) {
       this.leapTimer = Math.max(0, this.leapTimer - dt);
       const t = 1 - this.leapTimer / Math.max(0.01, this.leapDuration);
@@ -450,18 +637,28 @@ export class Player {
     }
 
     let movedDist = 0;
-
     this._waterDepth = getWaterDepth(this.position.x, this.position.z);
 
     if (clampedMag > 0.01 || isDashing || hasKnockback) {
       const moveScale = this.attackAnimTimer > 0.12 ? 0.65 : 1.0;
-      // Shallow water wading drag (~0.82x), structured for Phase 9 amphibious DNA bypass
-      const waterDrag = this._waterDepth > 0.15 ? 0.82 : 1.0;
+      const stealthSpeedMult = this.stealthTimer > 0 ? 1.22 : 1.0;
+      // Amphibious DNA (Frog / Crocodile / Hippo) removes shallow water drag & grants swift swim bonus!
+      const waterSpeedMult =
+        this._waterDepth > 0.15
+          ? this.isAmphibious
+            ? 1.0 + Math.max(0.1, this.waterSpeedBonus)
+            : 0.82
+          : 1.0;
+
       const vx =
-        (isDashing ? this.dashVel.x : worldMoveX * this.moveSpeed * moveScale * waterDrag) +
+        (isDashing
+          ? this.dashVel.x
+          : worldMoveX * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult) +
         this.knockbackVel.x;
       const vz =
-        (isDashing ? this.dashVel.y : worldMoveZ * this.moveSpeed * moveScale * waterDrag) +
+        (isDashing
+          ? this.dashVel.y
+          : worldMoveZ * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult) +
         this.knockbackVel.y;
 
       const targetX = this.position.x + vx * dt;
@@ -499,7 +696,7 @@ export class Player {
 
     const actualSpeedRatio =
       dt > 0 && (clampedMag > 0.01 || isDashing)
-        ? Math.min(1.2, movedDist / (this.moveSpeed * dt + 1e-5))
+        ? Math.min(1.25, movedDist / (this.moveSpeed * dt + 1e-5))
         : 0;
     const blendAlpha = 1 - Math.exp(-12 * dt);
     this.currentSpeedRatio += (actualSpeedRatio - this.currentSpeedRatio) * blendAlpha;
@@ -507,99 +704,256 @@ export class Player {
     this.updateProceduralAnimation(dt);
   }
 
+  private updatePostureBlend(dt: number, speed: number): void {
+    const target = POSTURE_CONFIGS[this.posture];
+    const alpha = 1 - Math.exp(-speed * dt);
+    this.poseCur.bodyDropY += (target.bodyDropY - this.poseCur.bodyDropY) * alpha;
+    this.poseCur.torsoPitch += (target.torsoPitch - this.poseCur.torsoPitch) * alpha;
+    this.poseCur.torsoScaleX += (target.torsoScaleX - this.poseCur.torsoScaleX) * alpha;
+    this.poseCur.armScaleY += (target.armScaleY - this.poseCur.armScaleY) * alpha;
+    this.poseCur.armBasePitch += (target.armBasePitch - this.poseCur.armBasePitch) * alpha;
+    this.poseCur.armSplayZ += (target.armSplayZ - this.poseCur.armSplayZ) * alpha;
+    this.poseCur.headCounterPitch += (target.headCounterPitch - this.poseCur.headCounterPitch) * alpha;
+    this.poseCur.legBasePitch += (target.legBasePitch - this.poseCur.legBasePitch) * alpha;
+    this.poseCur.legSplayZ += (target.legSplayZ - this.poseCur.legSplayZ) * alpha;
+  }
+
+  private updateSocketPop(dt: number): void {
+    if (this.socketPopTimer <= 0) return;
+    this.socketPopTimer = Math.max(0, this.socketPopTimer - dt);
+    const t = 1 - this.socketPopTimer / 0.42;
+    // Elastic overshoot curve: 0.2 -> 1.32 -> 1.0
+    const s =
+      t >= 1
+        ? 1
+        : t < 0.55
+          ? 0.2 + (t / 0.55) * 1.12
+          : 1.32 - ((t - 0.55) / 0.45) * 0.32;
+    for (const key of Object.keys(this.sockets) as SocketName[]) {
+      this.sockets[key].scale.setScalar(s);
+    }
+  }
+
   private updateProceduralAnimation(dt: number): void {
     this.idleCycle += dt * 2.4;
-    const moveRatio = this.currentSpeedRatio;
+    const p = this.poseCur;
 
-    if (moveRatio > 0.03) {
-      this.walkCycle += dt * (7.5 + moveRatio * 4.5);
+    // Special Mutation Cutscene Agony & Roar pose overrides
+    if (this.cutscenePose === 'agony') {
+      const k = this.cutsceneIntensity;
+      const tremor = Math.sin(this.cutsceneClock * 58) * 0.045 * k;
+      const tremorZ = Math.cos(this.cutsceneClock * 47) * 0.04 * k;
+
+      this.rig.bodyPivot.position.set(tremor, -0.14 * k + p.bodyDropY * 0.5, tremorZ);
+      this.rig.bodyPivot.rotation.set(0, 0, Math.sin(this.cutsceneClock * 36) * 0.09 * k);
+      this.rig.torsoGroup.position.y = 0.86;
+      this.rig.torsoGroup.scale.set(p.torsoScaleX, 1 - 0.04 * k, 1);
+      // Hunch painfully inward clutching chest & head
+      this.rig.torsoGroup.rotation.set(0.75 * k, Math.sin(this.cutsceneClock * 24) * 0.14 * k, 0);
+      this.rig.headGroup.rotation.set(0.35 * k, Math.sin(this.cutsceneClock * 32) * 0.2 * k, 0);
+      this.rig.leftArmPivot.rotation.set(-1.35 * k, 0, -0.58 * k);
+      this.rig.rightArmPivot.rotation.set(-1.35 * k, 0, 0.58 * k);
+      this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
+      this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
+      this.rig.leftLegPivot.rotation.set(0.28 * k, 0, 0.12);
+      this.rig.rightLegPivot.rotation.set(-0.22 * k, 0, -0.12);
+      this.syncChimeraAppendages(dt, 0.35, true);
+      return;
     }
 
-    const swing = Math.sin(this.walkCycle) * 0.78 * moveRatio;
-    const bob = Math.abs(Math.sin(this.walkCycle)) * 0.075 * moveRatio;
+    if (this.cutscenePose === 'roar') {
+      const k = this.cutsceneIntensity;
+      // Surge firmly into the NEW posture and throw head back roaring at the front camera!
+      this.rig.bodyPivot.position.set(0, p.bodyDropY + 0.04 * k, 0);
+      this.rig.bodyPivot.rotation.set(0, 0, 0);
+      this.rig.torsoGroup.position.y = 0.88;
+      this.rig.torsoGroup.scale.set(p.torsoScaleX * (1 + 0.05 * k), 1 + 0.05 * k, 1 + 0.04 * k);
+      this.rig.torsoGroup.rotation.set(p.torsoPitch - 0.18 * k, 0, 0);
+      // Throw head upward roaring proudly toward camera
+      this.rig.headGroup.rotation.set(p.headCounterPitch - 0.34 * k, 0, 0);
+      // Arms brace firmly on ground (if quadruped/low_prowl) or fling wide roaring!
+      const isFourLegged = this.posture === 'quadruped' || this.posture === 'low_prowl';
+      this.rig.leftArmPivot.rotation.set(
+        isFourLegged ? p.armBasePitch : p.armBasePitch - 0.45 * k,
+        0,
+        isFourLegged ? p.armSplayZ + 0.12 : 0.72 * k,
+      );
+      this.rig.rightArmPivot.rotation.set(
+        isFourLegged ? p.armBasePitch : p.armBasePitch - 0.45 * k,
+        0,
+        isFourLegged ? -p.armSplayZ - 0.12 : -0.72 * k,
+      );
+      this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
+      this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
+      this.rig.leftLegPivot.rotation.set(p.legBasePitch, 0, p.legSplayZ + 0.08);
+      this.rig.rightLegPivot.rotation.set(p.legBasePitch, 0, -p.legSplayZ - 0.08);
+      this.syncChimeraAppendages(dt, 0.85, true);
+      return;
+    }
 
-    // Idle breathing fades out smoothly while running
-    const idleWeight = 1 - moveRatio;
+    const moveRatio = this.currentSpeedRatio;
+    if (moveRatio > 0.03) {
+      const cycleRate =
+        this.posture === 'quadruped'
+          ? 9.2 + moveRatio * 5.2
+          : this.posture === 'agile'
+            ? 8.8 + moveRatio * 4.8
+            : this.posture === 'hunched'
+              ? 6.4 + moveRatio * 3.8
+              : 7.5 + moveRatio * 4.5;
+      this.walkCycle += dt * cycleRate;
+    }
+
+    const idleWeight = 1 - Math.min(1, moveRatio);
     const breath = Math.sin(this.idleCycle) * 0.03 * idleWeight;
-    const idleArmSway = Math.sin(this.idleCycle * 0.75) * 0.05 * idleWeight;
+    const idleArmSway = Math.sin(this.idleCycle * 0.75) * 0.04 * idleWeight;
 
-    // Legs swing opposite each other
-    this.rig.leftLegPivot.rotation.x = swing;
-    this.rig.rightLegPivot.rotation.x = -swing;
+    let leftLegX = p.legBasePitch;
+    let rightLegX = p.legBasePitch;
+    let leftArmX = p.armBasePitch;
+    let rightArmX = p.armBasePitch;
+    let bob = 0;
+    let spineSwayY = 0;
+    let bodyRollZ = 0;
+    let gallopSpineFlex = 0;
 
-    // Arms counter-swing opposite to legs, blended with melee swing when attacking
-    this.rig.leftArmPivot.rotation.x = -swing * 0.85 + idleArmSway;
-    this.rig.rightArmPivot.rotation.x = swing * 0.85 - idleArmSway;
-    this.rig.leftArmPivot.rotation.z = 0.08 + breath * 0.8;
-    this.rig.rightArmPivot.rotation.z = -0.08 - breath * 0.8;
+    if (this.posture === 'quadruped') {
+      // Four-legged feline/canine gallop: paired front forelimbs alternate with paired hind legs!
+      const frontL = Math.sin(this.walkCycle) * 0.85 * moveRatio;
+      const frontR = Math.sin(this.walkCycle + 0.45) * 0.85 * moveRatio;
+      const hindL = Math.sin(this.walkCycle + Math.PI) * 0.82 * moveRatio;
+      const hindR = Math.sin(this.walkCycle + Math.PI + 0.45) * 0.82 * moveRatio;
+      leftArmX += frontL;
+      rightArmX += frontR;
+      leftLegX += hindL;
+      rightLegX += hindR;
+      bob = Math.abs(Math.sin(this.walkCycle)) * 0.13 * moveRatio;
+      gallopSpineFlex = Math.sin(this.walkCycle) * 0.13 * moveRatio;
+    } else if (this.posture === 'hunched') {
+      // Heavy brute knuckle-walk stride with broad rolling shoulder sway
+      const swing = Math.sin(this.walkCycle) * 0.72 * moveRatio;
+      leftLegX += swing;
+      rightLegX -= swing;
+      leftArmX -= swing * 0.95;
+      rightArmX += swing * 0.95;
+      bob = Math.abs(Math.sin(this.walkCycle)) * 0.09 * moveRatio;
+      bodyRollZ = Math.sin(this.walkCycle) * 0.095 * moveRatio;
+    } else if (this.posture === 'low_prowl') {
+      // Reptilian slither crawl: alternating low limb reach + sinuous horizontal spine S-sway
+      const crawl = Math.sin(this.walkCycle) * 0.68 * moveRatio;
+      leftLegX += crawl;
+      rightLegX -= crawl;
+      leftArmX -= crawl;
+      rightArmX += crawl;
+      bob = Math.abs(Math.sin(this.walkCycle)) * 0.04 * moveRatio;
+      spineSwayY = Math.sin(this.walkCycle) * 0.24 * moveRatio;
+    } else if (this.posture === 'agile') {
+      // Springy bounding hop stride
+      const swing = Math.sin(this.walkCycle) * 0.82 * moveRatio;
+      leftLegX += swing;
+      rightLegX -= swing;
+      leftArmX -= swing * 0.85 + idleArmSway;
+      rightArmX += swing * 0.85 - idleArmSway;
+      bob = Math.abs(Math.sin(this.walkCycle)) * 0.19 * moveRatio;
+    } else {
+      // Standard humanoid walk/run
+      const swing = Math.sin(this.walkCycle) * 0.78 * moveRatio;
+      leftLegX += swing;
+      rightLegX -= swing;
+      leftArmX -= swing * 0.85 - idleArmSway;
+      rightArmX += swing * 0.85 - idleArmSway;
+      bob = Math.abs(Math.sin(this.walkCycle)) * 0.075 * moveRatio;
+    }
 
-    let torsoTwistY = 0;
+    this.rig.leftLegPivot.rotation.set(leftLegX, 0, p.legSplayZ);
+    this.rig.rightLegPivot.rotation.set(rightLegX, 0, -p.legSplayZ);
+
+    this.rig.leftArmPivot.rotation.set(leftArmX, 0, p.armSplayZ + breath * 0.5);
+    this.rig.rightArmPivot.rotation.set(rightArmX, 0, -p.armSplayZ - breath * 0.5);
+    this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
+    this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
+
+    let torsoTwistY = spineSwayY;
     let attackLeanX = 0;
     if (this.attackAnimTimer > 0) {
       const progress = 1 - this.attackAnimTimer / PLAYER_ATTACK_ANIM_DURATION;
       const slashArc = Math.sin(progress * Math.PI);
 
       if (this.attackStyle === 'bear') {
-        // Wide two-armed heavy grizzly double claw swipe
-        this.rig.rightArmPivot.rotation.x = -1.75 * slashArc;
-        this.rig.leftArmPivot.rotation.x = -1.65 * slashArc;
-        this.rig.rightArmPivot.rotation.z = -0.55 - (progress - 0.5) * 1.5;
-        this.rig.leftArmPivot.rotation.z = 0.55 + (progress - 0.5) * 1.5;
-        attackLeanX = 0.22 * slashArc;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.5 * slashArc;
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 1.45 * slashArc;
+        this.rig.rightArmPivot.rotation.z = -0.55 - (progress - 0.5) * 1.4;
+        this.rig.leftArmPivot.rotation.z = 0.55 + (progress - 0.5) * 1.4;
+        attackLeanX = 0.18 * slashArc;
       } else if (this.attackStyle === 'venom') {
-        // Rapid whip lash with subtle arm counterbalance
-        this.rig.rightArmPivot.rotation.x = -1.1 * slashArc;
-        this.rig.leftArmPivot.rotation.x = 0.65 * slashArc;
-        torsoTwistY = (0.5 - progress) * 1.15;
-        attackLeanX = 0.16 * slashArc;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.0 * slashArc;
+        torsoTwistY += (0.5 - progress) * 1.1;
+        attackLeanX = 0.14 * slashArc;
       } else if (this.attackStyle === 'feral') {
-        // Aggressive forward lunge/headbutt snap
-        this.rig.rightArmPivot.rotation.x = -1.25 * slashArc;
-        this.rig.leftArmPivot.rotation.x = -1.1 * slashArc;
-        attackLeanX = 0.34 * slashArc;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.15 * slashArc;
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 1.05 * slashArc;
+        attackLeanX = 0.25 * slashArc;
       } else {
-        // Clean human single-arm slash
-        this.rig.rightArmPivot.rotation.x = -1.55 * slashArc;
-        this.rig.rightArmPivot.rotation.z = -0.35 - (progress - 0.5) * 1.45;
-        this.rig.leftArmPivot.rotation.x = 0.45 * slashArc;
-        torsoTwistY = (0.5 - progress) * 0.95;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.45 * slashArc;
+        this.rig.rightArmPivot.rotation.z = -0.35 - (progress - 0.5) * 1.35;
+        torsoTwistY += (0.5 - progress) * 0.9;
       }
     }
 
-    // Subtle body bounce and forward lean while moving
-    this.rig.bodyPivot.position.y = bob;
+    this.rig.bodyPivot.position.set(0, p.bodyDropY + bob, 0);
+    this.rig.bodyPivot.rotation.z = bodyRollZ;
     this.rig.torsoGroup.position.y = 0.88 + breath * 0.45;
-    this.rig.torsoGroup.scale.set(1 + breath * 0.4, 1 + breath, 1 + breath * 0.4);
-    this.rig.torsoGroup.rotation.x = moveRatio * 0.11 + attackLeanX;
+    this.rig.torsoGroup.scale.set(
+      p.torsoScaleX * (1 + breath * 0.35),
+      1 + breath,
+      1 + breath * 0.35,
+    );
+    const runLean = this.posture === 'humanoid' ? moveRatio * 0.11 : moveRatio * 0.05;
+    this.rig.torsoGroup.rotation.x = p.torsoPitch + runLean + gallopSpineFlex + attackLeanX;
     this.rig.torsoGroup.rotation.y = torsoTwistY;
-    this.rig.headGroup.rotation.x = -moveRatio * 0.06;
+    // Counter-rotate head so eyes, snout & mane ALWAYS face straight ahead toward travel direction!
+    this.rig.headGroup.rotation.set(
+      p.headCounterPitch - gallopSpineFlex * 0.6 - moveRatio * 0.04,
+      -spineSwayY * 0.45,
+      0,
+    );
 
-    // Animate modular Chimera appendages smoothly
-    if (this.chimeraHandles.eagleWings) {
-      const [leftWing, rightWing] = this.chimeraHandles.eagleWings;
-      const flapFreq = this.isLeaping ? 2.6 : 1.0;
-      const flapAmp = this.isLeaping ? 0.55 : 0.12 + moveRatio * 0.3;
-      const flap = Math.sin(this.idleCycle * 2.4 * flapFreq) * flapAmp;
+    this.syncChimeraAppendages(dt, moveRatio, false);
+  }
+
+  private syncChimeraAppendages(dt: number, moveRatio: number, isCutscene: boolean): void {
+    // Flapping wings (Eagle / Owl)
+    for (let i = 0; i < this.chimeraHandles.wings.length; i++) {
+      const [leftWing, rightWing] = this.chimeraHandles.wings[i];
+      const flapFreq = this.isLeaping || isCutscene ? 2.4 : 1.0;
+      const flapAmp = this.isLeaping ? 0.55 : isCutscene ? 0.42 : 0.12 + moveRatio * 0.3;
+      const flap = Math.sin(this.idleCycle * 2.4 * flapFreq + i * 0.5) * flapAmp;
       leftWing.rotation.z = flap;
       rightWing.rotation.z = -flap;
       leftWing.rotation.y = -0.15 + moveRatio * 0.12;
       rightWing.rotation.y = 0.15 - moveRatio * 0.12;
     }
 
-    if (this.chimeraHandles.bearArms) {
-      const [leftBear, rightBear] = this.chimeraHandles.bearArms;
-      leftBear.rotation.copy(this.rig.leftArmPivot.rotation);
-      rightBear.rotation.copy(this.rig.rightArmPivot.rotation);
+    // Clawed / brute forelimb gauntlets (Bear / Tiger / Gorilla) mirror shoulder pivots & posture length!
+    for (let i = 0; i < this.chimeraHandles.arms.length; i++) {
+      const [leftArm, rightArm] = this.chimeraHandles.arms[i];
+      leftArm.rotation.copy(this.rig.leftArmPivot.rotation);
+      rightArm.rotation.copy(this.rig.rightArmPivot.rotation);
+      leftArm.scale.set(1, this.poseCur.armScaleY, 1);
+      rightArm.scale.set(1, this.poseCur.armScaleY, 1);
     }
 
+    // Scorpion overhead venomous tail
     if (this.chimeraHandles.scorpionTail) {
       const whip = this.tailWhipTimer > 0 ? Math.sin((this.tailWhipTimer / 0.28) * Math.PI) * 0.92 : 0;
       this.chimeraHandles.scorpionTail.rotation.x = whip + Math.sin(this.idleCycle * 1.1) * 0.08;
     }
 
-    if (this.chimeraHandles.cobraTail) {
-      const swayAmp = 0.14 + moveRatio * 0.28;
-      this.chimeraHandles.cobraTail.rotation.y = Math.sin(this.idleCycle * 2.2) * swayAmp;
+    // Reptilian / Fox swaying tails (Crocodile / Komodo / Cobra / Fox)
+    const tailAmp = this.posture === 'low_prowl' ? 0.34 + moveRatio * 0.36 : 0.14 + moveRatio * 0.28;
+    for (let i = 0; i < this.chimeraHandles.swayTails.length; i++) {
+      this.chimeraHandles.swayTails[i].rotation.y =
+        Math.sin(this.idleCycle * 2.3 + i * 0.8) * tailAmp;
     }
 
     if (this.chimeraHandles.shellGuardAura && this.chimeraHandles.shellGuardAura.visible) {
@@ -609,20 +963,40 @@ export class Player {
     }
   }
 
+  private setStealthVisual(active: boolean): void {
+    const applyOpacity = (obj: THREE.Object3D): void => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        if (obj.name === 'shell_guard_aura') return;
+        obj.material.transparent = active;
+        obj.material.opacity = active ? 0.34 : 1.0;
+        obj.material.needsUpdate = true;
+      }
+      for (let i = 0; i < obj.children.length; i++) {
+        applyOpacity(obj.children[i]);
+      }
+    };
+    applyOpacity(this.mesh);
+  }
+
   private updateHitFlashVisual(): void {
     const isHit = this.hitFlashTimer > 0;
-    const isEvo = this.evolutionGlowTimer > 0;
-    for (let i = 0; i < this.rig.materials.length; i++) {
-      const mat = this.rig.materials[i];
+    const isEvolving = !isHit && this.evolutionGlowTimer > 0;
+    const isBuffed = !isHit && !isEvolving && this.attackBuffTimer > 0;
+    const mats = this.rig.materials;
+
+    for (let i = 0; i < mats.length; i++) {
       if (isHit) {
-        mat.emissive.setHex(0xff3b30);
-        mat.emissiveIntensity = 0.72;
-      } else if (isEvo) {
-        mat.emissive.setHex(this.evolutionGlowColor);
-        mat.emissiveIntensity = (this.evolutionGlowTimer / 0.45) * 0.75;
+        mats[i].emissive.setHex(0xff3b30);
+        mats[i].emissiveIntensity = 0.72;
+      } else if (isEvolving) {
+        mats[i].emissive.setHex(this.evolutionGlowColor);
+        mats[i].emissiveIntensity = (this.evolutionGlowTimer / 0.55) * 0.85;
+      } else if (isBuffed) {
+        mats[i].emissive.setHex(0xf59e0b);
+        mats[i].emissiveIntensity = 0.22 + Math.sin(this.idleCycle * 4) * 0.1;
       } else {
-        mat.emissive.setHex(0x000000);
-        mat.emissiveIntensity = 0;
+        mats[i].emissive.setHex(0x000000);
+        mats[i].emissiveIntensity = 0;
       }
     }
   }

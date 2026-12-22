@@ -13,6 +13,7 @@ import { CodexManager } from '../systems/CodexManager';
 import { CombatSystem } from '../systems/CombatSystem';
 import { DayNightSystem, DEFAULT_START_TIME_OF_DAY } from '../systems/DayNightSystem';
 import { LeaderboardService } from '../systems/LeaderboardService';
+import { MutationCutscene } from '../systems/MutationCutscene';
 import { MutationSystem } from '../systems/MutationSystem';
 import { SaveManager } from '../systems/SaveManager';
 import { VfxSystem } from '../systems/VfxSystem';
@@ -55,6 +56,7 @@ export class GameEngine {
   readonly animalAI: AnimalAISystem;
   readonly combat: CombatSystem;
   readonly mutations: MutationSystem;
+  readonly mutationCutscene: MutationCutscene;
   readonly codex: CodexManager;
   readonly dayNight: DayNightSystem;
   readonly vfx: VfxSystem;
@@ -215,8 +217,15 @@ export class GameEngine {
       void toggleFullscreenLandscape();
     });
 
-    // Phase 3 Mutation System & Purge Modal
+    // Phase 3 & 9 Mutation System, Purge Modal & Painful Mutation Cutscene
     this.mutations = new MutationSystem(
+      this.player,
+      this.cameraRig,
+      this.entities,
+      this.events,
+    );
+    this.mutationCutscene = new MutationCutscene(
+      targets.hudRoot,
       this.player,
       this.cameraRig,
       this.entities,
@@ -277,10 +286,26 @@ export class GameEngine {
         this.touchControls.setGameplayVisible(false);
       }),
       this.events.on('mutation:modalClosed', () => {
-        if (this.mode === 'playing') {
+        if (this.mode === 'playing' && !this.mutationCutscene.isActive()) {
           this.input.setInputLocked(false);
           this.touchControls.setGameplayVisible(true);
         }
+      }),
+      this.events.on('mutation:cutsceneRequested', (req) => {
+        if (this.mode !== 'playing') {
+          req.onTransformPeak();
+          return;
+        }
+        this.input.setInputLocked(true);
+        this.hud.setGameplayVisible(false);
+        this.touchControls.setGameplayVisible(false);
+        this.mutationCutscene.start(req, () => {
+          if (this.mode === 'playing') {
+            this.hud.setGameplayVisible(true);
+            this.touchControls.setGameplayVisible(true);
+            this.input.setInputLocked(this.orientationPaused || this.mutations.isPurgeModalOpen());
+          }
+        });
       }),
       this.events.on('mutation:spliced', () => {
         if (this.mode === 'playing' && !this.player.isDead) {
@@ -325,7 +350,7 @@ export class GameEngine {
       }
     };
     this.onPauseKeyBound = (e: KeyboardEvent) => {
-      if (e.code === 'KeyP' && !e.repeat) {
+      if (e.code === 'KeyP' && !e.repeat && !this.mutationCutscene.isActive()) {
         if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
           void this.openPauseLeaderboard();
         } else if (this.mode === 'paused') {
@@ -373,6 +398,7 @@ export class GameEngine {
     this.codexModal.dispose();
     this.leaderboardPanel.dispose();
     this.mutationModal.dispose();
+    this.mutationCutscene.dispose();
     this.mutations.dispose();
     this.codex.dispose();
     this.combat.dispose();
@@ -393,6 +419,7 @@ export class GameEngine {
     this.input.setCameraSensitivity(settings.cameraSensitivity);
     this.cameraRig.setShakeEnabled(settings.cameraShake);
     this.vfx.setLowGraphics(isLow);
+    this.mutationCutscene.setMode(settings.cutsceneMode);
 
     const maxDpr = isLow ? 1.0 : 1.75;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
@@ -679,6 +706,16 @@ export class GameEngine {
 
     if (this.mode === 'paused' || this.orientationPaused) {
       // Freeze gameplay cleanly while paused or while Portrait Rotate Overlay is active
+      this.renderer.render(this.scene, this.cameraRig.camera);
+      this.hud.updateFps(rawDt > 0 ? rawDt : dt);
+      return;
+    }
+
+    if (this.mutationCutscene.isActive()) {
+      // World, AI & combat timers freeze while the character undergoes painful transformation!
+      this.mutationCutscene.update(dt);
+      this.entities.updateParticlesOnly(dt);
+      this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;

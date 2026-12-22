@@ -42,7 +42,7 @@ interface WaterState {
   baseZ: Float32Array;
 }
 
-interface RuinClusterDef {
+export interface RuinClusterDef {
   readonly x: number;
   readonly z: number;
   readonly rotY: number;
@@ -50,7 +50,7 @@ interface RuinClusterDef {
 }
 
 /** 7 curated scenic ancient ruin sites across Zone 1, Zone 2, and edge of Zone 3 (all clear of river/lake). */
-const RUIN_CLUSTERS: readonly RuinClusterDef[] = [
+export const RUIN_CLUSTERS: readonly RuinClusterDef[] = [
   { x: -38, z: -34, rotY: 0.45, scorched: false },    // Zone 1 NW Meadow Shrine
   { x: 10, z: 54, rotY: -0.7, scorched: false },      // Zone 1 South Watchtower overlooking river bend
   { x: -102, z: 24, rotY: 1.1, scorched: false },     // Zone 2 Western Pine Courtyard

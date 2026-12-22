@@ -2,6 +2,7 @@ import {
   ANIMALS,
   BOSS_ANIMALS,
   hexToCss,
+  POSTURE_LABELS,
   SOCKET_LABELS,
   SYNERGIES,
   TIER_COLORS,
@@ -39,6 +40,22 @@ const SYNERGY_HINTS: Readonly<Record<SynergyId, { hint: string; pair: string }>>
   toxic_fang: {
     hint: 'Gabungkan dua spesies berbisa Tier 2 & Tier 3.',
     pair: 'Ular Kobra + Kalajengking Apex',
+  },
+  river_sovereign: {
+    hint: 'Gabungkan penguasa sungai & danau berdarah amfibi.',
+    pair: 'Buaya Sungai + (Kuda Nil atau Katak Rawa)',
+  },
+  apex_feline: {
+    hint: 'Gabungkan dua kucing besar buas dari hutan & kawah.',
+    pair: 'Harimau Rimba + (Singa Raja atau Macan Kumbang)',
+  },
+  primal_titan: {
+    hint: 'Gabungkan raksasa bertenaga masif dari hutan, reruntuhan & kawah.',
+    pair: 'Gorila Punggung Perak + (Beruang Grizzly atau Badak Batu)',
+  },
+  nightmare_hunter: {
+    hint: 'Gabungkan pemburu malam reruntuhan dengan predator bayangan/kawah.',
+    pair: 'Burung Hantu + (Macan Kumbang atau Komodo Kawah)',
   },
   apex_chimera: {
     hint: 'Kuasai puncak rantai makanan Zona 3 dengan 5 slot mutasi penuh.',
@@ -314,10 +331,10 @@ export class CodexModal {
           <strong class="codex-detail-name">${animal.name}</strong>
           <span class="codex-detail-biome">${getBiomeLabel(animal.biomeZone)}</span>
         </div>
-        <span class="codex-detail-socket">Socket: ${SOCKET_LABELS[animal.socket]}</span>
+        <span class="codex-detail-socket">Socket: ${SOCKET_LABELS[animal.socket]} • ${POSTURE_LABELS[animal.posture]}</span>
       </div>
       <div class="codex-detail-line">
-        <strong>Stat:</strong> ${animal.statSummary}${apexUnlocked ? ' <span class="codex-apex-text">(⚡ Apex +20% & +350 PWR)</span>' : ''}
+        <strong>Stat:</strong> ${animal.statSummary}${animal.amphibious ? ' • 🌊 Amfibi' : ''}${apexUnlocked ? ' <span class="codex-apex-text">(⚡ Apex +20% & +350 PWR)</span>' : ''}
       </div>
       <div class="codex-detail-line">
         <strong>Skill Aktif (${animal.skill.name}):</strong> ${animal.skill.description}

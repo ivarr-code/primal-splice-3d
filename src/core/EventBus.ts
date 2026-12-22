@@ -1,4 +1,4 @@
-import type { AnimalData, SynergyDef } from '../data/animals';
+import type { AnimalData, BeastPosture, SynergyDef } from '../data/animals';
 import type { BiomeConfig } from '../data/biomes';
 
 export interface WorldPoint {
@@ -11,10 +11,13 @@ export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night';
 
 export type GraphicsMode = 'normal' | 'low';
 
+export type CutsceneMode = 'full' | 'fast';
+
 export interface GameSettings {
   readonly cameraSensitivity: number;
   readonly cameraShake: boolean;
   readonly graphicsMode: GraphicsMode;
+  readonly cutsceneMode: CutsceneMode;
 }
 
 export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
@@ -28,6 +31,12 @@ export interface ComputedPlayerStats {
   readonly dotDurationMult: number;
   readonly dotDamageMult: number;
   readonly knockbackResistance: number;
+  readonly posture: BeastPosture;
+  readonly isAmphibious: boolean;
+  readonly waterSpeedBonus: number;
+  readonly waterRegenRate: number;
+  readonly nightDamageMult: number;
+  readonly lifestealPct: number;
 }
 
 export interface SkillSlotHudState {
@@ -96,6 +105,20 @@ export interface GameEventMap {
     animal: AnimalData;
     synergyCount: number;
     isPurge: boolean;
+  };
+  'mutation:cutsceneRequested': {
+    animal: AnimalData;
+    isApex: boolean;
+    isPurge: boolean;
+    targetPosture: BeastPosture;
+    onTransformPeak: () => void;
+  };
+  'mutation:agonySfx': {
+    fast: boolean;
+  };
+  'mutation:roarSfx': {
+    tier: 1 | 2 | 3;
+    isApex: boolean;
   };
   'mutation:duplicate': {
     animal: AnimalData;

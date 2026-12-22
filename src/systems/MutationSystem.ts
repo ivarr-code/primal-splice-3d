@@ -5,6 +5,7 @@ import {
   TIER_COLORS,
   type AnimalData,
   type AnimalId,
+  type BeastPosture,
   type SynergyDef,
 } from '../data/animals';
 import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
@@ -103,6 +104,11 @@ export class MutationSystem {
     let dotDurationMult = 1.0;
     let dotDamageMult = 1.0;
     let knockbackResistance = 0;
+    let isAmphibious = false;
+    let waterSpeedBonus = 0;
+    let waterRegenRate = 0;
+    let nightDamagePct = 0;
+    let lifestealPct = 0;
     let powerScore = 0;
 
     for (let i = 0; i < dnaList.length; i++) {
@@ -116,6 +122,9 @@ export class MutationSystem {
       speedPct += (b.speedPct ?? 0) * mult;
       armorPct += (b.armorPct ?? 0) * mult;
       critChance += (b.critChance ?? 0) * mult;
+      waterSpeedBonus += (b.waterSpeedPct ?? 0) * mult;
+      nightDamagePct += (b.nightDamagePct ?? 0) * mult;
+      if (animal.amphibious) isAmphibious = true;
       powerScore += animal.powerValue + (isApex ? APEX_POWER_BONUS : 0);
     }
 
@@ -150,10 +159,42 @@ export class MutationSystem {
           dotDamageMult *= 1.4;
           attackPct += 0.15;
           break;
+        case 'river_sovereign':
+          isAmphibious = true;
+          waterSpeedBonus += 0.25;
+          waterRegenRate += 4.5;
+          break;
+        case 'apex_feline':
+          speedPct += 0.18;
+          critChance += 0.18;
+          break;
+        case 'primal_titan':
+          maxHpFlat += 75;
+          attackPct += 0.2;
+          break;
+        case 'nightmare_hunter':
+          nightDamagePct += 0.35;
+          lifestealPct = Math.max(lifestealPct, 0.08);
+          break;
         case 'apex_chimera':
           allStatsMult = 1.15;
           break;
       }
+    }
+
+    // Determine dominant posture: 0 DNA -> humanoid; else highest Tier, tie-broken by most recently absorbed
+    let posture: BeastPosture = 'humanoid';
+    if (dnaList.length > 0) {
+      let bestTier = 0;
+      let bestPosture: BeastPosture = 'humanoid';
+      for (let i = 0; i < dnaList.length; i++) {
+        const d = dnaList[i];
+        if (d.tier >= bestTier) {
+          bestTier = d.tier;
+          bestPosture = d.posture;
+        }
+      }
+      posture = bestPosture;
     }
 
     const maxHp = Math.round((BASE_MAX_HP + maxHpFlat) * allStatsMult);
@@ -187,6 +228,12 @@ export class MutationSystem {
         dotDurationMult,
         dotDamageMult,
         knockbackResistance,
+        posture,
+        isAmphibious,
+        waterSpeedBonus,
+        waterRegenRate,
+        nightDamageMult: 1 + nightDamagePct,
+        lifestealPct,
       },
       synergies: activeSynergies,
       powerScore,
@@ -215,18 +262,22 @@ export class MutationSystem {
     const purgeBonus = Math.round(removed.xpReward * 0.75 + 30);
     this.player.addXp(purgeBonus);
 
-    this.rebuildAndBroadcast(true, incoming);
-    this.events.emit('mutation:spliced', {
-      animal: incoming,
-      synergyCount: this.currentEval.synergies.length,
-      isPurge: true,
-    });
     this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
     this.events.emit('mutation:modalClosed', {});
+
+    const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
     const apexTag = incomingIsApex ? ' ⚡APEX' : '';
-    this.events.emit('hud:toast', {
-      message: `Purge ${removed.name} → Splice ${incoming.name}${apexTag} (+${purgeBonus} XP)`,
-      accentColor: incomingIsApex ? '#fbbf24' : hexToCss(TIER_COLORS[incoming.tier]),
+    this.triggerCutsceneOrApply(incoming, incomingIsApex, true, nextEval.stats.posture, () => {
+      this.rebuildAndBroadcast(true, incoming);
+      this.events.emit('mutation:spliced', {
+        animal: incoming,
+        synergyCount: this.currentEval.synergies.length,
+        isPurge: true,
+      });
+      this.events.emit('hud:toast', {
+        message: `Purge ${removed.name} → Splice ${incoming.name}${apexTag} (+${purgeBonus} XP)`,
+        accentColor: incomingIsApex ? '#fbbf24' : hexToCss(TIER_COLORS[incoming.tier]),
+      });
     });
   }
 
@@ -301,15 +352,18 @@ export class MutationSystem {
     // Special Apex Upgrade Rule: if player already owns the normal version, upgrade in-place without Purge Modal!
     if (alreadyOwned && isApex && !this.apexIds.has(animal.id)) {
       this.apexIds.add(animal.id);
-      this.rebuildAndBroadcast(true, animal);
-      this.events.emit('mutation:spliced', {
-        animal,
-        synergyCount: Math.max(1, this.currentEval.synergies.length),
-        isPurge: false,
-      });
-      this.events.emit('hud:toast', {
-        message: `⚡ APEX UPGRADE: ${animal.name} (+20% Stat & +350 PWR)!`,
-        accentColor: '#fbbf24',
+      const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
+      this.triggerCutsceneOrApply(animal, true, false, nextEval.stats.posture, () => {
+        this.rebuildAndBroadcast(true, animal);
+        this.events.emit('mutation:spliced', {
+          animal,
+          synergyCount: Math.max(1, this.currentEval.synergies.length),
+          isPurge: false,
+        });
+        this.events.emit('hud:toast', {
+          message: `⚡ APEX UPGRADE: ${animal.name} (+20% Stat & +350 PWR)!`,
+          accentColor: '#fbbf24',
+        });
       });
       return;
     }
@@ -343,26 +397,28 @@ export class MutationSystem {
       return;
     }
 
-    // Rule 2: Room in 5-slot rig -> immediate splice & rebuild
+    // Rule 2: Room in 5-slot rig -> trigger painful mutation cutscene, applying new rig/posture at Phase 3 peak!
     if (this.activeDNA.length < MAX_DNA_SLOTS) {
       this.activeDNA.push(animal);
       if (isApex) {
         this.apexIds.add(animal.id);
       }
-      this.rebuildAndBroadcast(true, animal);
-
-      const synCount = this.currentEval.synergies.length;
-      this.events.emit('mutation:spliced', {
-        animal,
-        synergyCount: isApex ? Math.max(1, synCount) : synCount,
-        isPurge: false,
-      });
+      const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
       const apexTag = isApex ? ' ⚡APEX' : '';
-      const synSuffix =
-        synCount > 0 ? ` • ${synCount} Sinergi Aktif!` : ` • PWR ${this.currentEval.powerScore}`;
-      this.events.emit('hud:toast', {
-        message: `Mutasi Aktif: ${animal.name}${apexTag} (${this.activeDNA.length}/5)${synSuffix}`,
-        accentColor: isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]),
+      this.triggerCutsceneOrApply(animal, isApex, false, nextEval.stats.posture, () => {
+        this.rebuildAndBroadcast(true, animal);
+        const synCount = this.currentEval.synergies.length;
+        this.events.emit('mutation:spliced', {
+          animal,
+          synergyCount: isApex ? Math.max(1, synCount) : synCount,
+          isPurge: false,
+        });
+        const synSuffix =
+          synCount > 0 ? ` • ${synCount} Sinergi Aktif!` : ` • PWR ${this.currentEval.powerScore}`;
+        this.events.emit('hud:toast', {
+          message: `Mutasi Aktif: ${animal.name}${apexTag} (${this.activeDNA.length}/5)${synSuffix}`,
+          accentColor: isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]),
+        });
       });
       return;
     }
@@ -451,11 +507,29 @@ export class MutationSystem {
     }
   }
 
+  private triggerCutsceneOrApply(
+    animal: AnimalData,
+    isApex: boolean,
+    isPurge: boolean,
+    targetPosture: BeastPosture,
+    onTransformPeak: () => void,
+  ): void {
+    this.events.emit('mutation:cutsceneRequested', {
+      animal,
+      isApex,
+      isPurge,
+      targetPosture,
+      onTransformPeak,
+    });
+  }
+
   private resolveDominantAttackStyle(): MutationAttackStyle {
     const ids = new Set(this.activeDNA.map((d) => d.id));
-    if (ids.has('bear')) return 'bear';
-    if (ids.has('scorpion') || ids.has('cobra')) return 'venom';
-    if (ids.has('wolf') || ids.has('deer') || ids.has('boar')) return 'feral';
+    if (ids.has('bear') || ids.has('gorilla') || ids.has('tiger') || ids.has('lion')) return 'bear';
+    if (ids.has('scorpion') || ids.has('cobra') || ids.has('komodo')) return 'venom';
+    if (ids.has('wolf') || ids.has('deer') || ids.has('boar') || ids.has('panther') || ids.has('crocodile')) {
+      return 'feral';
+    }
     return 'human';
   }
 }

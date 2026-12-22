@@ -291,7 +291,7 @@ export class CombatSystem {
       aimYaw,
       this.player.attackStyle === 'bear' ? MELEE_RANGE + 0.35 : MELEE_RANGE,
       this.player.attackStyle === 'bear' ? Math.cos((160 * Math.PI) / 360) : MELEE_HALF_ARC_COS,
-      this.player.attackDamage,
+      this.player.effectiveAttackDamage,
       10.5,
       'normal',
     );
@@ -310,18 +310,184 @@ export class CombatSystem {
 
     // Directional combat skills use camera-forward with soft frontal aim-assist
     const aimYaw =
-      animal.id === 'rabbit'
+      animal.id === 'rabbit' || animal.id === 'fox'
         ? cameraYaw
-        : this.computeSoftAimYaw(cameraYaw, animal.id === 'eagle' ? 9.5 : 7.0);
+        : this.computeSoftAimYaw(cameraYaw, animal.id === 'eagle' || animal.id === 'frog' ? 9.5 : 7.0);
     const dirX = Math.sin(aimYaw);
     const dirZ = Math.cos(aimYaw);
     const yaw = aimYaw;
+    const atk = this.player.effectiveAttackDamage;
 
     this.skillCooldowns.set(animal.id, animal.skill.cooldown);
     this.emitSkillHudState();
     this.events.emit('skill:used', { animal });
 
     switch (animal.id) {
+      case 'frog': {
+        // Leap Lash: long amphibious jump + medium-range tongue whip upon landing
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.5, z: this.player.position.z },
+          0xb7f25c,
+          10,
+          5.0,
+        );
+        this.player.triggerLeap(dirX, dirZ, 7.4, 0.36, 2.8, () => {
+          this.vfx.spawnDustRing(this.player.position.x, this.player.position.y, this.player.position.z, 2.6, 0x4ca64c, 12);
+          this.vfx.spawnMutationSlash(this.player.position, yaw, 'venom', 1.15, 0xf472b6);
+          const hits = this.applyArcHit(
+            yaw,
+            5.4,
+            Math.cos((65 * Math.PI) / 360),
+            Math.round(atk * 1.45),
+            9.5,
+            'skill',
+          );
+          if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.04);
+        });
+        break;
+      }
+
+      case 'fox': {
+        // Phantom Dash: rapid illusion dash leaving orange-white afterimage sparks + i-frames
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.9, z: this.player.position.z },
+          0xd96827,
+          16,
+          6.0,
+        );
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.75, 0.24, 0.42);
+        this.vfx.spawnDustRing(this.player.position.x, this.player.position.y, this.player.position.z, 2.2, 0xfaf0e6, 12);
+        break;
+      }
+
+      case 'owl': {
+        // Silent Swoop: swift low-gliding strike that slows struck enemies
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.25, 0.24, 0.24);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'human', 1.25, 0xf4e3c1);
+        const hits = this.applyArcHit(
+          yaw,
+          4.4,
+          Math.cos((150 * Math.PI) / 360),
+          Math.round(atk * 1.5),
+          8.5,
+          'skill',
+          undefined,
+          { slowDuration: 3.2 },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.04);
+        break;
+      }
+
+      case 'crocodile': {
+        // Death Roll: lunging jaw chomp inflicting Bleed DoT + Slow
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 1.75, 0.2, 0.18);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'feral', 1.25, 0x3b5c36);
+        this.vfx.spawnDustRing(this.player.position.x, this.player.position.y, this.player.position.z, 3.0, 0x32c8d8, 12);
+        const bleedDur = 3.8 * this.player.dotDurationMult;
+        const hits = this.applyArcHit(
+          yaw,
+          3.9,
+          Math.cos((120 * Math.PI) / 360),
+          Math.round(atk * 1.85),
+          10.5,
+          'skill',
+          { kind: 'bleed', damagePerTick: Math.max(8, Math.round(atk * 0.34)), duration: bleedDur },
+          { slowDuration: 2.8 },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+
+      case 'tiger': {
+        // Feral Pounce: swift 4-legged feline leap slash with guaranteed Critical Hit
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.2, 0.22, 0.24);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'bear', 1.32, 0xf97316);
+        const hits = this.applyArcHit(
+          yaw,
+          4.2,
+          Math.cos((140 * Math.PI) / 360),
+          Math.round(atk * 1.75),
+          12.0,
+          'crit',
+          undefined,
+          { forceCrit: true },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+
+      case 'gorilla': {
+        // Chest Slam: heavy dual-arm ground slam AoE + strong knockback + shake
+        const px = this.player.position.x;
+        const pz = this.player.position.z;
+        this.cameraRig.addTrauma(0.54);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 5.0, 0xcfd6de, 20);
+        this.entities.spawnAoeTelegraph(px, pz, 5.0, 0.22, 0xcfd6de);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.6, z: pz }, 0xcfd6de, 18, 7.8);
+        const hits = this.applyAoeHit(px, pz, 5.0, Math.round(atk * 1.9), 18.5, 'skill');
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.06);
+        break;
+      }
+
+      case 'panther': {
+        // Shadow Stalk: semi-transparent 2.5s stealth, next attack guaranteed Critical Hit!
+        this.player.activateStealth(2.5);
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 1.0, z: this.player.position.z },
+          0x7c3aed,
+          18,
+          6.2,
+        );
+        break;
+      }
+
+      case 'hippo': {
+        // River Crush: massive jaw slam + hydro shockwave AoE
+        const px = this.player.position.x + dirX * 1.6;
+        const pz = this.player.position.z + dirZ * 1.6;
+        this.cameraRig.addTrauma(0.58);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 4.8, 0x38bdf8, 20);
+        this.entities.spawnAoeTelegraph(px, pz, 4.8, 0.24, 0x38bdf8);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.6, z: pz }, 0x7dd3fc, 20, 8.2);
+        const hits = this.applyAoeHit(px, pz, 4.8, Math.round(atk * 2.1), 19.0, 'skill');
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.065);
+        break;
+      }
+
+      case 'komodo': {
+        // Septic Bite: lunging infected chomp + strong Poison DoT + 5s Armor Shred (-30% enemy defense)
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 1.5, 0.16, 0.16);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'venom', 1.25, 0xd97706);
+        const poisonDur = 4.8 * this.player.dotDurationMult;
+        const poisonTick = Math.max(11, Math.round(atk * 0.44 * this.player.dotDamageMult));
+        const hits = this.applyArcHit(
+          yaw,
+          4.1,
+          Math.cos((110 * Math.PI) / 360),
+          Math.round(atk * 1.85),
+          10.0,
+          'skill',
+          { kind: 'poison', damagePerTick: poisonTick, duration: poisonDur },
+          { armorShredDuration: 5.0 },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+
+      case 'lion': {
+        // Sovereign Roar: golden shockwave AoE + +25% Attack Buff for 5 seconds
+        const px = this.player.position.x;
+        const pz = this.player.position.z;
+        this.player.activateAttackBuff(0.25, 5.0);
+        this.cameraRig.addTrauma(0.5);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 5.8, 0xfbbf24, 22);
+        this.entities.spawnAoeTelegraph(px, pz, 5.8, 0.28, 0xfbbf24);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 1.2, z: pz }, 0xfbbf24, 22, 8.6);
+        const hits = this.applyAoeHit(px, pz, 5.8, Math.round(atk * 1.65), 17.0, 'skill');
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+
       case 'rabbit': {
         // Burst Hop: nimble forward dash + brief invulnerability + dust ring takeoff
         this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.4, 0.24, 0.45);
@@ -552,6 +718,7 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
+    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
   ): number {
     const forwardX = Math.sin(aimYaw);
     const forwardZ = Math.cos(aimYaw);
@@ -578,7 +745,16 @@ export class CombatSystem {
       const dotProd = dirX * forwardX + dirZ * forwardZ;
       if (dist > 1.3 && dotProd < halfArcCos) continue;
 
-      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
+      const killed = this.damageAnimal(
+        animal,
+        baseDamage,
+        dirX,
+        dirZ,
+        knockback,
+        defaultKind,
+        dot,
+        extras,
+      );
       hitCount++;
       if (killed) defeated.push(animal);
     }
@@ -704,17 +880,28 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
+    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
   ): boolean {
-    const isCrit = Math.random() < this.player.critChance;
-    const damage = isCrit ? Math.round(baseDamage * CRIT_MULTIPLIER) : baseDamage;
+    const stealthCrit = this.player.consumeStealthCrit();
+    const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
+    const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
+    const scaledBase = Math.round(baseDamage * nightMult);
+    const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
     const killed = animal.takeDamage(damage, dirX, dirZ, knockback);
+
+    if (this.player.lifestealPct > 0 && damage > 0) {
+      const leech = Math.max(1, Math.round(damage * this.player.lifestealPct));
+      this.player.heal(leech);
+    }
 
     if (isCrit) {
       this.cameraRig.addTrauma(0.24);
     }
 
-    if (!killed && dot) {
-      animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
+    if (!killed) {
+      if (dot) animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
+      if (extras?.slowDuration) animal.applySlow(extras.slowDuration);
+      if (extras?.armorShredDuration) animal.applyArmorShred(extras.armorShredDuration);
     }
 
     this.entities.spawnImpactParticles(
