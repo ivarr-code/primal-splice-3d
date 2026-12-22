@@ -43,6 +43,21 @@ interface FloatingDamageEntry {
   driftX: number;
 }
 
+interface UnlockToastItem {
+  kind: 'species' | 'boss' | 'apex' | 'synergy' | 'achievement';
+  title: string;
+  subtitle: string;
+  accentColor: string;
+}
+
+const UNLOCK_ICON: Readonly<Record<UnlockToastItem['kind'], string>> = {
+  species: '🧬',
+  boss: '🏆',
+  apex: '⚡',
+  synergy: '★',
+  achievement: '🏅',
+};
+
 interface DesktopSkillSlotRefs {
   root: HTMLElement;
   keyEl: HTMLElement;
@@ -93,8 +108,11 @@ export class HudOverlay {
   private readonly orbPromptKeyEl: HTMLElement;
   private readonly orbPromptTextEl: HTMLElement;
   private readonly toastEl: HTMLElement;
+  private readonly unlockToastEl: HTMLElement;
 
   private readonly floatingTexts: FloatingDamageEntry[] = [];
+  private readonly unlockQueue: UnlockToastItem[] = [];
+  private unlockToastTimeoutId: number | null = null;
   private readonly projVec = new THREE.Vector3();
   private readonly unsubscribers: Array<() => void> = [];
 
@@ -297,6 +315,10 @@ export class HudOverlay {
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'hud-panel hud-toast';
 
+    // Slim queued Codex / Achievement unlock banner
+    this.unlockToastEl = document.createElement('div');
+    this.unlockToastEl.className = 'hud-panel hud-unlock-toast';
+
     // Lower-center contextual DNA Orb absorb prompt
     this.orbPromptEl = document.createElement('div');
     this.orbPromptEl.className = 'hud-panel hud-orb-prompt';
@@ -357,6 +379,7 @@ export class HudOverlay {
       topBar,
       this.bossBarEl,
       this.toastEl,
+      this.unlockToastEl,
       this.orbPromptEl,
       bottomBar,
     );
@@ -389,6 +412,7 @@ export class HudOverlay {
       events.on('skill:cooldowns', ({ slots }) => this.setSkillCooldowns(slots)),
       events.on('hud:orbPrompt', ({ animal, isApex }) => this.setOrbPrompt(animal, Boolean(isApex))),
       events.on('hud:toast', ({ message, accentColor }) => this.showToast(message, accentColor)),
+      events.on('codex:unlock', (item) => this.enqueueUnlockToast(item)),
       events.on('save:saved', () => this.flashSavedIndicator()),
       events.on('audio:muteChanged', ({ muted }) => this.setMutedVisual(muted)),
       events.on('combat:damage', ({ target, amount, worldPos, kind }) =>
@@ -574,6 +598,39 @@ export class HudOverlay {
       this.toastEl.classList.remove('is-visible');
       this.toastTimeoutId = null;
     }, 2800);
+  }
+
+  enqueueUnlockToast(item: UnlockToastItem): void {
+    this.unlockQueue.push(item);
+    if (this.unlockToastTimeoutId === null) {
+      this.showNextUnlockToast();
+    }
+  }
+
+  private showNextUnlockToast(): void {
+    const next = this.unlockQueue.shift();
+    if (!next) {
+      this.unlockToastTimeoutId = null;
+      return;
+    }
+
+    this.unlockToastEl.style.borderColor = next.accentColor;
+    this.unlockToastEl.innerHTML = `
+      <span class="unlock-toast-icon">${UNLOCK_ICON[next.kind]}</span>
+      <div class="unlock-toast-body">
+        <div class="unlock-toast-title" style="color:${next.accentColor}">${next.title}</div>
+        <div class="unlock-toast-sub">${next.subtitle}</div>
+      </div>
+    `;
+    this.unlockToastEl.classList.add('is-visible');
+
+    this.unlockToastTimeoutId = window.setTimeout(() => {
+      this.unlockToastEl.classList.remove('is-visible');
+      this.unlockToastTimeoutId = window.setTimeout(() => {
+        this.unlockToastTimeoutId = null;
+        this.showNextUnlockToast();
+      }, 260);
+    }, 2900);
   }
 
   flashSavedIndicator(): void {
@@ -774,6 +831,11 @@ export class HudOverlay {
       window.clearTimeout(this.toastTimeoutId);
       this.toastTimeoutId = null;
     }
+    if (this.unlockToastTimeoutId !== null) {
+      window.clearTimeout(this.unlockToastTimeoutId);
+      this.unlockToastTimeoutId = null;
+    }
+    this.unlockQueue.length = 0;
     if (this.savedTimeoutId !== null) {
       window.clearTimeout(this.savedTimeoutId);
       this.savedTimeoutId = null;

@@ -1,4 +1,4 @@
-import { ANIMAL_BY_ID, hexToCss, TIER_COLORS, type AnimalId } from '../data/animals';
+import { ANIMAL_BY_ID, hexToCss, TIER_COLORS, type AnimalId, type SynergyDef } from '../data/animals';
 import type { GameSettings } from '../core/EventBus';
 import {
   formatSurvivalTime,
@@ -7,6 +7,11 @@ import {
   type SubmitRunResult,
 } from '../systems/LeaderboardService';
 import type { SaveSnapshot } from '../systems/SaveManager';
+import {
+  copyScoreText,
+  shareScoreCard,
+  type ScoreCardInput,
+} from '../systems/ScoreShareService';
 
 export interface LeaderboardPanelCallbacks {
   onStartNew: () => void;
@@ -16,17 +21,22 @@ export interface LeaderboardPanelCallbacks {
   onOpenSettings: () => void;
   onCloseSettings: () => void;
   onSettingsChange: (next: GameSettings) => void;
+  onOpenCodex: () => void;
   onPlayAgain: () => void;
   onBackToMenu: () => void;
   onNameChange: (name: string) => void;
 }
 
 export interface RunSummaryData {
+  readonly playerName: string;
   readonly powerScore: number;
   readonly survivalTime: number;
   readonly killsCount: number;
   readonly apexKills: number;
   readonly dnaIds: readonly AnimalId[];
+  readonly apexIds: readonly AnimalId[];
+  readonly activeSynergies: readonly SynergyDef[];
+  readonly codexPercent: number;
   readonly submitResult?: SubmitRunResult;
 }
 
@@ -96,11 +106,13 @@ export class LeaderboardPanel {
   private readonly startNewBtnEl: HTMLButtonElement;
   private readonly startRankBtnEl: HTMLButtonElement;
   private readonly startSettingsBtnEl: HTMLButtonElement;
+  private readonly startCodexBtnEl: HTMLButtonElement;
 
   private readonly rankOverlayEl: HTMLElement;
   private readonly rankTitleEl: HTMLElement;
   private readonly rankSourceBadgeEl: HTMLElement;
   private readonly rankTableBodyEl: HTMLElement;
+  private readonly rankCodexBtnEl: HTMLButtonElement;
   private readonly rankSettingsBtnEl: HTMLButtonElement;
   private readonly rankCloseBtnEl: HTMLButtonElement;
 
@@ -116,14 +128,20 @@ export class LeaderboardPanel {
   private readonly recordBannerEl: HTMLElement;
   private readonly summaryGridEl: HTMLElement;
   private readonly summaryDnaEl: HTMLElement;
+  private readonly shareCardBtnEl: HTMLButtonElement;
+  private readonly copyTextBtnEl: HTMLButtonElement;
+  private readonly shareFeedbackEl: HTMLElement;
   private readonly gameOverSourceBadgeEl: HTMLElement;
   private readonly gameOverTableEl: HTMLElement;
+  private readonly gameOverCodexBtnEl: HTMLButtonElement;
   private readonly playAgainBtnEl: HTMLButtonElement;
   private readonly backMenuBtnEl: HTMLButtonElement;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private isRankOpen = false;
   private isSettingsOpen = false;
+  private latestSummary: RunSummaryData | null = null;
+  private lastPreviewObjectUrl: string | null = null;
   private currentSettings: GameSettings = {
     cameraSensitivity: 1.0,
     cameraShake: true,
@@ -201,8 +219,14 @@ export class LeaderboardPanel {
     this.startSettingsBtnEl.textContent = '⚙ Pengaturan';
     this.startSettingsBtnEl.addEventListener('click', () => this.callbacks.onOpenSettings());
 
+    this.startCodexBtnEl = document.createElement('button');
+    this.startCodexBtnEl.type = 'button';
+    this.startCodexBtnEl.className = 'menu-btn menu-btn--codex';
+    this.startCodexBtnEl.textContent = '📖 DNA Codex · 0%';
+    this.startCodexBtnEl.addEventListener('click', () => this.callbacks.onOpenCodex());
+
     secondaryRow.append(this.startRankBtnEl, this.startSettingsBtnEl);
-    actions.append(this.continueBtnEl, this.startNewBtnEl, secondaryRow);
+    actions.append(this.continueBtnEl, this.startNewBtnEl, this.startCodexBtnEl, secondaryRow);
     startCard.append(titleWrap, nameGroup, actions);
     this.startOverlayEl.appendChild(startCard);
 
@@ -229,6 +253,12 @@ export class LeaderboardPanel {
     const rankBtnGroup = document.createElement('div');
     rankBtnGroup.className = 'rank-btn-group';
 
+    this.rankCodexBtnEl = document.createElement('button');
+    this.rankCodexBtnEl.type = 'button';
+    this.rankCodexBtnEl.className = 'rank-settings-btn';
+    this.rankCodexBtnEl.textContent = '📖 Codex · 0%';
+    this.rankCodexBtnEl.addEventListener('click', () => this.callbacks.onOpenCodex());
+
     this.rankSettingsBtnEl = document.createElement('button');
     this.rankSettingsBtnEl.type = 'button';
     this.rankSettingsBtnEl.className = 'rank-settings-btn';
@@ -241,7 +271,7 @@ export class LeaderboardPanel {
     this.rankCloseBtnEl.textContent = 'Tutup';
     this.rankCloseBtnEl.addEventListener('click', () => this.callbacks.onCloseLeaderboard());
 
-    rankBtnGroup.append(this.rankSettingsBtnEl, this.rankCloseBtnEl);
+    rankBtnGroup.append(this.rankCodexBtnEl, this.rankSettingsBtnEl, this.rankCloseBtnEl);
     rankHead.append(rankTitleGroup, rankBtnGroup);
 
     const rankTableHead = document.createElement('div');
@@ -388,6 +418,27 @@ export class LeaderboardPanel {
     this.summaryDnaEl = document.createElement('div');
     this.summaryDnaEl.className = 'gameover-dna-row';
 
+    // Share Score Card & Copy Text row
+    const shareBar = document.createElement('div');
+    shareBar.className = 'gameover-share-bar';
+
+    this.shareCardBtnEl = document.createElement('button');
+    this.shareCardBtnEl.type = 'button';
+    this.shareCardBtnEl.className = 'share-btn share-btn--primary';
+    this.shareCardBtnEl.textContent = '📸 Bagikan Skor';
+    this.shareCardBtnEl.addEventListener('click', () => void this.handleShareCard());
+
+    this.copyTextBtnEl = document.createElement('button');
+    this.copyTextBtnEl.type = 'button';
+    this.copyTextBtnEl.className = 'share-btn share-btn--secondary';
+    this.copyTextBtnEl.textContent = '📋 Salin Teks Skor';
+    this.copyTextBtnEl.addEventListener('click', () => void this.handleCopyText());
+
+    shareBar.append(this.shareCardBtnEl, this.copyTextBtnEl);
+
+    this.shareFeedbackEl = document.createElement('div');
+    this.shareFeedbackEl.className = 'gameover-share-feedback';
+
     const goRankHeadBar = document.createElement('div');
     goRankHeadBar.className = 'gameover-rank-bar';
 
@@ -416,6 +467,12 @@ export class LeaderboardPanel {
     const goActions = document.createElement('div');
     goActions.className = 'gameover-actions';
 
+    this.gameOverCodexBtnEl = document.createElement('button');
+    this.gameOverCodexBtnEl.type = 'button';
+    this.gameOverCodexBtnEl.className = 'menu-btn menu-btn--ghost';
+    this.gameOverCodexBtnEl.textContent = '📖 Codex · 0%';
+    this.gameOverCodexBtnEl.addEventListener('click', () => this.callbacks.onOpenCodex());
+
     this.backMenuBtnEl = document.createElement('button');
     this.backMenuBtnEl.type = 'button';
     this.backMenuBtnEl.className = 'menu-btn menu-btn--ghost';
@@ -428,11 +485,13 @@ export class LeaderboardPanel {
     this.playAgainBtnEl.textContent = 'Main Lagi';
     this.playAgainBtnEl.addEventListener('click', () => this.callbacks.onPlayAgain());
 
-    goActions.append(this.backMenuBtnEl, this.playAgainBtnEl);
+    goActions.append(this.gameOverCodexBtnEl, this.backMenuBtnEl, this.playAgainBtnEl);
     goCard.append(
       goHeader,
       this.summaryGridEl,
       this.summaryDnaEl,
+      shareBar,
+      this.shareFeedbackEl,
       goRankHeadBar,
       goRankHead,
       this.gameOverTableEl,
@@ -459,6 +518,12 @@ export class LeaderboardPanel {
       }
     };
     window.addEventListener('keydown', this.onKeyDownBound);
+  }
+
+  setCodexPercent(percent: number): void {
+    this.startCodexBtnEl.textContent = `📖 DNA Codex · ${percent}%`;
+    this.rankCodexBtnEl.textContent = `📖 Codex · ${percent}%`;
+    this.gameOverCodexBtnEl.textContent = `📖 Codex · ${percent}%`;
   }
 
   showSettings(settings: GameSettings, isPausedInGame: boolean): void {
@@ -540,6 +605,13 @@ export class LeaderboardPanel {
   showGameOver(summary: RunSummaryData): void {
     this.hideStartScreen();
     this.hideLeaderboard();
+    this.latestSummary = summary;
+    this.setCodexPercent(summary.codexPercent);
+    this.shareFeedbackEl.classList.remove('is-visible');
+    this.shareFeedbackEl.textContent = '';
+    this.shareCardBtnEl.disabled = false;
+    this.shareCardBtnEl.textContent = '📸 Bagikan Skor';
+    this.copyTextBtnEl.textContent = '📋 Salin Teks Skor';
 
     const apexText = summary.apexKills > 0 ? ` (${summary.apexKills} Apex)` : '';
     this.summaryGridEl.innerHTML = `
@@ -604,10 +676,71 @@ export class LeaderboardPanel {
   }
 
   dispose(): void {
+    if (this.lastPreviewObjectUrl) {
+      URL.revokeObjectURL(this.lastPreviewObjectUrl);
+      this.lastPreviewObjectUrl = null;
+    }
     window.removeEventListener('keydown', this.onKeyDownBound);
     this.startOverlayEl.remove();
     this.rankOverlayEl.remove();
     this.settingsOverlayEl.remove();
     this.gameOverOverlayEl.remove();
+  }
+
+  private buildScoreCardInput(): ScoreCardInput | null {
+    if (!this.latestSummary) return null;
+    const s = this.latestSummary;
+    return {
+      playerName: s.playerName,
+      powerScore: s.powerScore,
+      survivalTime: s.survivalTime,
+      killsCount: s.killsCount,
+      apexKills: s.apexKills,
+      dnaIds: s.dnaIds,
+      apexIds: s.apexIds,
+      activeSynergies: s.activeSynergies,
+      isNewRecord: Boolean(s.submitResult?.isNewRecord),
+      rank: s.submitResult?.rank ?? null,
+      codexPercent: s.codexPercent,
+    };
+  }
+
+  private async handleShareCard(): Promise<void> {
+    const input = this.buildScoreCardInput();
+    if (!input) return;
+
+    this.shareCardBtnEl.disabled = true;
+    this.shareCardBtnEl.textContent = 'Membuat Kartu PNG...';
+
+    try {
+      if (this.lastPreviewObjectUrl) {
+        URL.revokeObjectURL(this.lastPreviewObjectUrl);
+        this.lastPreviewObjectUrl = null;
+      }
+      const res = await shareScoreCard(input);
+      this.lastPreviewObjectUrl = res.previewUrl;
+      this.shareFeedbackEl.innerHTML =
+        res.method === 'webshare'
+          ? '<span>✓ Kartu skor siap dibagikan!</span>'
+          : `<img class="share-preview-thumb" src="${res.previewUrl}" alt="Preview kartu skor" /><span>✓ File <strong>primal-splice-score.png</strong> berhasil diunduh!</span>`;
+      this.shareFeedbackEl.classList.add('is-visible');
+    } catch {
+      this.shareFeedbackEl.textContent = 'Gagal membuat kartu skor PNG.';
+      this.shareFeedbackEl.classList.add('is-visible');
+    } finally {
+      this.shareCardBtnEl.disabled = false;
+      this.shareCardBtnEl.textContent = '📸 Bagikan Skor';
+    }
+  }
+
+  private async handleCopyText(): Promise<void> {
+    const input = this.buildScoreCardInput();
+    if (!input) return;
+
+    const ok = await copyScoreText(input);
+    this.copyTextBtnEl.textContent = ok ? '✓ Teks Tersalin!' : 'Gagal Menyalin';
+    window.setTimeout(() => {
+      this.copyTextBtnEl.textContent = '📋 Salin Teks Skor';
+    }, 2000);
   }
 }

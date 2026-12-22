@@ -80,6 +80,10 @@ export class MutationSystem {
     return this.currentEval.powerScore;
   }
 
+  getActiveSynergies(): readonly SynergyDef[] {
+    return this.currentEval.synergies;
+  }
+
   isPurgeModalOpen(): boolean {
     return this.pendingIncoming !== null;
   }

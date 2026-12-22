@@ -77,6 +77,7 @@ export class AudioSystem {
       this.events.on('time:phaseChanged', ({ isNight }) => {
         this.isNightAtmosphere = isNight;
       }),
+      this.events.on('codex:unlock', ({ kind }) => this.playCodexUnlockChime(kind === 'achievement')),
     );
   }
 
@@ -428,6 +429,14 @@ export class AudioSystem {
       this.playTone('triangle', notes[i], notes[i] * 1.005, 0.38, 0.22, i * 0.08);
     }
     this.playTone('sine', 196.0, 261.63, 0.65, 0.24, 0.08);
+  }
+
+  private playCodexUnlockChime(isAchievement: boolean): void {
+    if (!this.canPlay()) return;
+    const notes = isAchievement ? [587.33, 739.99, 880, 1174.66] : [523.25, 659.25, 987.77];
+    for (let i = 0; i < notes.length; i++) {
+      this.playTone('sine', notes[i], notes[i] * 1.004, 0.24, 0.16, i * 0.065);
+    }
   }
 
   private playDefeatTone(): void {

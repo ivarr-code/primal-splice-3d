@@ -65,6 +65,7 @@ export interface GameEventMap {
   'combat:animalDefeated': {
     animal: AnimalData;
     position: WorldPoint;
+    isNight?: boolean;
   };
   'combat:bossDefeated': {
     boss: AnimalData;
@@ -139,6 +140,15 @@ export interface GameEventMap {
   };
   'settings:changed': {
     settings: GameSettings;
+  };
+  'codex:unlock': {
+    kind: 'species' | 'boss' | 'apex' | 'synergy' | 'achievement';
+    title: string;
+    subtitle: string;
+    accentColor: string;
+  };
+  'codex:updated': {
+    percent: number;
   };
   DNA_COLLECTED: {
     animal: AnimalData;

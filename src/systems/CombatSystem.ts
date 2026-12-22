@@ -766,6 +766,7 @@ export class CombatSystem {
         this.events.emit('combat:animalDefeated', {
           animal: data,
           position: { x: dropX, y: dropY, z: dropZ },
+          isNight: this.isNightBonusActive,
         });
         this.events.emit('hud:toast', {
           message: `🏆 BOSS DIKALAHKAN: ${data.name}! Apex DNA Orb terjatuh (+${xpGain} XP${this.isNightBonusActive ? ' Malam' : ''})`,
@@ -777,6 +778,7 @@ export class CombatSystem {
         this.events.emit('combat:animalDefeated', {
           animal: data,
           position: { x: dropX, y: dropY, z: dropZ },
+          isNight: this.isNightBonusActive,
         });
       }
     }

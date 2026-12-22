@@ -9,12 +9,14 @@ import { Player } from '../entities/Player';
 import { AnimalAISystem } from '../systems/AnimalAISystem';
 import { AudioSystem } from '../systems/AudioSystem';
 import { CameraRig } from '../systems/CameraRig';
+import { CodexManager } from '../systems/CodexManager';
 import { CombatSystem } from '../systems/CombatSystem';
 import { DayNightSystem, DEFAULT_START_TIME_OF_DAY } from '../systems/DayNightSystem';
 import { LeaderboardService } from '../systems/LeaderboardService';
 import { MutationSystem } from '../systems/MutationSystem';
 import { SaveManager } from '../systems/SaveManager';
 import { VfxSystem } from '../systems/VfxSystem';
+import { CodexModal } from '../ui/CodexModal';
 import { HudOverlay } from '../ui/HudOverlay';
 import { LeaderboardPanel } from '../ui/LeaderboardPanel';
 import { MutationModal } from '../ui/MutationModal';
@@ -49,6 +51,7 @@ export class GameEngine {
   readonly animalAI: AnimalAISystem;
   readonly combat: CombatSystem;
   readonly mutations: MutationSystem;
+  readonly codex: CodexManager;
   readonly dayNight: DayNightSystem;
   readonly vfx: VfxSystem;
   readonly audio: AudioSystem;
@@ -58,6 +61,7 @@ export class GameEngine {
   readonly hud: HudOverlay;
   readonly mutationModal: MutationModal;
   readonly leaderboardPanel: LeaderboardPanel;
+  readonly codexModal: CodexModal;
   readonly touchControls: TouchControls;
 
   private readonly sunLight: THREE.DirectionalLight;
@@ -74,6 +78,7 @@ export class GameEngine {
 
   private mode: GameMode = 'menu';
   private settingsOpenedFromRank = false;
+  private codexOpenedFromPlaying = false;
   private currentSettings: GameSettings;
   private currentRunSessionId = '';
   private survivalTime = 0;
@@ -127,9 +132,10 @@ export class GameEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Phase 4 & 6 Core Services (Audio, Save, Settings, Leaderboard, DayNight, Pooled VFX)
+    // Phase 4, 6 & 7 Core Services (Audio, Save, Settings, Codex, Leaderboard, DayNight, Pooled VFX)
     this.audio = new AudioSystem(this.events);
     this.saveManager = new SaveManager(this.events);
+    this.codex = new CodexManager(this.events);
     this.leaderboard = new LeaderboardService();
     this.playerName = this.saveManager.getPlayerName();
     this.currentSettings = this.saveManager.loadSettings();
@@ -211,12 +217,16 @@ export class GameEngine {
         this.currentSettings = this.saveManager.saveSettings(next);
         this.applySettings(this.currentSettings);
       },
+      onOpenCodex: () => this.openCodexModal(),
       onPlayAgain: () => this.startNewRun(),
       onBackToMenu: () => this.returnToStartMenu(),
       onNameChange: (name) => {
         this.playerName = this.saveManager.setPlayerName(name);
       },
     });
+    this.leaderboardPanel.setCodexPercent(this.codex.getCompletionPercent());
+
+    this.codexModal = new CodexModal(targets.hudRoot, this.codex, () => this.closeCodexModal());
 
     this.touchControls = new TouchControls(targets.touchRoot, this.input);
     this.applySettings(this.currentSettings);
@@ -256,6 +266,9 @@ export class GameEngine {
       }),
       this.events.on('player:died', () => {
         void this.handlePlayerDeath();
+      }),
+      this.events.on('codex:updated', ({ percent }) => {
+        this.leaderboardPanel.setCodexPercent(percent);
       }),
     );
 
@@ -311,9 +324,11 @@ export class GameEngine {
     }
     this.engineUnsubscribers.length = 0;
     this.touchControls.dispose();
+    this.codexModal.dispose();
     this.leaderboardPanel.dispose();
     this.mutationModal.dispose();
     this.mutations.dispose();
+    this.codex.dispose();
     this.combat.dispose();
     this.vfx.dispose();
     this.dayNight.dispose();
@@ -363,6 +378,27 @@ export class GameEngine {
     this.settingsOpenedFromRank = false;
   }
 
+  private openCodexModal(): void {
+    this.codexOpenedFromPlaying = this.mode === 'playing';
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.input.setInputLocked(true);
+      this.touchControls.setGameplayVisible(false);
+      this.saveCurrentRun();
+    }
+    this.codexModal.open(this.mode === 'paused');
+  }
+
+  private closeCodexModal(): void {
+    this.codexModal.close();
+    if (this.codexOpenedFromPlaying && this.mode === 'paused') {
+      this.mode = 'playing';
+      this.input.setInputLocked(false);
+      this.touchControls.setGameplayVisible(true);
+    }
+    this.codexOpenedFromPlaying = false;
+  }
+
   private enterStartMenu(): void {
     this.mode = 'menu';
     this.timeScale = 1.0;
@@ -382,6 +418,7 @@ export class GameEngine {
 
   private startNewRun(): void {
     this.saveManager.clear();
+    this.codex.resetRunTrackers();
     this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     this.survivalTime = 0;
     this.killsCount = 0;
@@ -487,17 +524,24 @@ export class GameEngine {
     this.saveManager.clear();
 
     const dnaIds = this.mutations.getActiveDNA().map((d) => d.id);
+    const apexIds = this.mutations.getApexDNAIds();
+    const activeSynergies = [...this.mutations.getActiveSynergies()];
+    const codexPercent = this.codex.getCompletionPercent();
     const powerScore = this.mutations.getPowerScore();
     const sessionId =
       this.currentRunSessionId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     // Show Game Over immediately with loading spinner while submitting to Supabase
     this.leaderboardPanel.showGameOver({
+      playerName: this.playerName,
       powerScore,
       survivalTime: this.survivalTime,
       killsCount: this.killsCount,
       apexKills: this.apexKills,
       dnaIds,
+      apexIds,
+      activeSynergies,
+      codexPercent,
     });
 
     const submitResult = await this.leaderboard.submitRun({
@@ -512,11 +556,15 @@ export class GameEngine {
 
     if (this.mode === 'gameover') {
       this.leaderboardPanel.showGameOver({
+        playerName: this.playerName,
         powerScore,
         survivalTime: this.survivalTime,
         killsCount: this.killsCount,
         apexKills: this.apexKills,
         dnaIds,
+        apexIds,
+        activeSynergies,
+        codexPercent,
         submitResult,
       });
     }
