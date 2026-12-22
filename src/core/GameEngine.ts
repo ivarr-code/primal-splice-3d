@@ -1,0 +1,579 @@
+import * as THREE from 'three';
+import { AssetFactory } from './AssetFactory';
+import { EventBus } from './EventBus';
+import { InputManager, type MoveVector } from './InputManager';
+import { CollisionRegistry } from '../world/CollisionRegistry';
+import { WorldGenerator } from '../world/WorldGenerator';
+import { EntityManager } from '../entities/EntityManager';
+import { Player } from '../entities/Player';
+import { AnimalAISystem } from '../systems/AnimalAISystem';
+import { AudioSystem } from '../systems/AudioSystem';
+import { CameraRig } from '../systems/CameraRig';
+import { CombatSystem } from '../systems/CombatSystem';
+import { LeaderboardService } from '../systems/LeaderboardService';
+import { MutationSystem } from '../systems/MutationSystem';
+import { SaveManager } from '../systems/SaveManager';
+import { HudOverlay } from '../ui/HudOverlay';
+import { LeaderboardPanel } from '../ui/LeaderboardPanel';
+import { MutationModal } from '../ui/MutationModal';
+import { TouchControls } from '../ui/TouchControls';
+
+export interface EngineMountTargets {
+  canvas: HTMLCanvasElement;
+  hudRoot: HTMLElement;
+  touchRoot: HTMLElement;
+}
+
+type GameMode = 'menu' | 'playing' | 'paused' | 'gameover';
+
+const AUTO_SAVE_INTERVAL_SEC = 15;
+
+/**
+ * Main game loop coordinator for Primal Splice.
+ * Owns WebGLRenderer, scene lighting with shadow-camera follow, lifecycle state
+ * (menu / playing / paused / gameover), auto-save, procedural audio, and leaderboard.
+ */
+export class GameEngine {
+  readonly events = new EventBus();
+  readonly assets = new AssetFactory();
+  readonly collisions = new CollisionRegistry(8);
+  readonly scene = new THREE.Scene();
+
+  readonly renderer: THREE.WebGLRenderer;
+  readonly cameraRig: CameraRig;
+  readonly input: InputManager;
+  readonly world: WorldGenerator;
+  readonly entities: EntityManager;
+  readonly animalAI: AnimalAISystem;
+  readonly combat: CombatSystem;
+  readonly mutations: MutationSystem;
+  readonly audio: AudioSystem;
+  readonly saveManager: SaveManager;
+  readonly leaderboard: LeaderboardService;
+  readonly player: Player;
+  readonly hud: HudOverlay;
+  readonly mutationModal: MutationModal;
+  readonly leaderboardPanel: LeaderboardPanel;
+  readonly touchControls: TouchControls;
+
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly sunOffset = new THREE.Vector3(28, 46, 22);
+  private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
+
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private elapsedSeconds = 0;
+  private hitstopTimer = 0;
+  private timeScale = 1.0;
+
+  private mode: GameMode = 'menu';
+  private currentRunSessionId = '';
+  private survivalTime = 0;
+  private killsCount = 0;
+  private apexKills = 0;
+  private autoSaveAccum = 0;
+  private playerName: string;
+
+  private readonly engineUnsubscribers: Array<() => void> = [];
+  private readonly onResizeBound: () => void;
+  private readonly onBeforeUnloadBound: () => void;
+  private readonly onVisibilityChangeBound: () => void;
+  private readonly onPauseKeyBound: (e: KeyboardEvent) => void;
+  private readonly tickBound: (timestamp: number) => void;
+
+  constructor(targets: EngineMountTargets) {
+    // Sky & soft atmospheric horizon fog
+    const skyColor = 0x87cce8;
+    this.scene.background = new THREE.Color(skyColor);
+    this.scene.fog = new THREE.Fog(skyColor, 100, 295);
+
+    // Optimized renderer with DPR capped at 1.75
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: targets.canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Hemisphere + shadow-casting DirectionalLight (shadow camera follows player)
+    const hemiLight = new THREE.HemisphereLight(0xcbeeff, 0x5c6b47, 0.85);
+    this.scene.add(hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff4d9, 1.65);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 6;
+    this.sunLight.shadow.camera.far = 130;
+    const shadowExtent = 38;
+    this.sunLight.shadow.camera.left = -shadowExtent;
+    this.sunLight.shadow.camera.right = shadowExtent;
+    this.sunLight.shadow.camera.top = shadowExtent;
+    this.sunLight.shadow.camera.bottom = -shadowExtent;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.04;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // Phase 4 Core Services (Audio, Save, Leaderboard)
+    this.audio = new AudioSystem(this.events);
+    this.saveManager = new SaveManager(this.events);
+    this.leaderboard = new LeaderboardService();
+    this.playerName = this.saveManager.getPlayerName();
+
+    // World, Player & Wildlife Ecosystem
+    this.world = new WorldGenerator(this.assets, this.collisions);
+    this.world.build(this.scene);
+
+    this.player = new Player(this.assets, this.collisions, this.events);
+    this.scene.add(this.player.mesh);
+
+    this.entities = new EntityManager(this.scene, this.assets, this.collisions);
+    this.entities.populateInitialWildlife(this.player.position);
+
+    this.animalAI = new AnimalAISystem(this.entities, this.collisions);
+    this.combat = new CombatSystem(this.player, this.entities, this.events);
+
+    // Camera & Input
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    this.cameraRig = new CameraRig(aspect, {
+      baseOffset: new THREE.Vector3(0, 16, 14),
+    });
+
+    this.input = new InputManager(targets.canvas);
+    this.hud = new HudOverlay(
+      targets.hudRoot,
+      this.events,
+      this.player.getCurrentBiome(),
+      this.audio.isMuted(),
+    );
+    this.hud.onToggleMute(() => {
+      this.audio.toggleMute();
+    });
+    this.hud.onOpenLeaderboard(() => {
+      if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+        void this.openPauseLeaderboard();
+      }
+    });
+
+    // Phase 3 Mutation System & Purge Modal
+    this.mutations = new MutationSystem(
+      this.player,
+      this.cameraRig,
+      this.entities,
+      this.events,
+    );
+    this.mutationModal = new MutationModal(targets.hudRoot, this.events, {
+      onConfirm: (replaceIndex) => this.mutations.confirmPurgeAndSplice(replaceIndex),
+      onCancel: () => this.mutations.cancelPurge(),
+    });
+
+    // Phase 4 Start / Pause Leaderboard / Game Over Overlays
+    this.leaderboardPanel = new LeaderboardPanel(targets.hudRoot, this.playerName, {
+      onStartNew: () => this.startNewRun(),
+      onContinue: () => this.continueSavedRun(),
+      onOpenLeaderboard: () => void this.openMenuLeaderboard(),
+      onCloseLeaderboard: () => this.closeLeaderboard(),
+      onPlayAgain: () => this.startNewRun(),
+      onBackToMenu: () => this.returnToStartMenu(),
+      onNameChange: (name) => {
+        this.playerName = this.saveManager.setPlayerName(name);
+      },
+    });
+
+    this.touchControls = new TouchControls(targets.touchRoot, this.input);
+
+    // Wire cross-system events
+    this.engineUnsubscribers.push(
+      this.events.on('hud:orbPrompt', ({ animal }) => {
+        this.touchControls.setInteractAvailable(animal !== null);
+      }),
+      this.events.on('skill:cooldowns', ({ slots }) => {
+        this.touchControls.updateSkills(slots);
+      }),
+      this.events.on('engine:timeScaleChanged', ({ timeScale }) => {
+        this.timeScale = timeScale;
+      }),
+      this.events.on('mutation:purgeRequired', () => {
+        this.input.setInputLocked(true);
+        this.touchControls.setGameplayVisible(false);
+      }),
+      this.events.on('mutation:modalClosed', () => {
+        if (this.mode === 'playing') {
+          this.input.setInputLocked(false);
+          this.touchControls.setGameplayVisible(true);
+        }
+      }),
+      this.events.on('mutation:spliced', () => {
+        if (this.mode === 'playing' && !this.player.isDead) {
+          this.saveCurrentRun();
+        }
+      }),
+      this.events.on('combat:animalDefeated', ({ animal }) => {
+        if (this.mode !== 'playing') return;
+        this.killsCount += 1;
+        if (animal.tier === 3) {
+          this.apexKills += 1;
+        }
+      }),
+      this.events.on('player:died', () => {
+        void this.handlePlayerDeath();
+      }),
+    );
+
+    // Begin in live Start Menu state over the orbiting 3D island
+    this.cameraRig.updateMenuOrbit(0);
+    this.updateShadowCameraFollow();
+    this.enterStartMenu();
+
+    this.onResizeBound = this.handleResize.bind(this);
+    this.onBeforeUnloadBound = () => this.saveIfPlaying();
+    this.onVisibilityChangeBound = () => {
+      if (document.visibilityState === 'hidden') {
+        this.saveIfPlaying();
+      }
+    };
+    this.onPauseKeyBound = (e: KeyboardEvent) => {
+      if (e.code === 'KeyP' && !e.repeat) {
+        if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+          void this.openPauseLeaderboard();
+        } else if (this.mode === 'paused') {
+          this.closeLeaderboard();
+        }
+      }
+    };
+    this.tickBound = this.tick.bind(this);
+
+    window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('beforeunload', this.onBeforeUnloadBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+    window.addEventListener('keydown', this.onPauseKeyBound);
+  }
+
+  start(): void {
+    if (this.rafId !== null) return;
+    this.lastTimestamp = performance.now();
+    this.rafId = requestAnimationFrame(this.tickBound);
+  }
+
+  stop(): void {
+    if (this.rafId === null) return;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+  }
+
+  dispose(): void {
+    this.stop();
+    window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('beforeunload', this.onBeforeUnloadBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
+    window.removeEventListener('keydown', this.onPauseKeyBound);
+    for (const unsub of this.engineUnsubscribers) {
+      unsub();
+    }
+    this.engineUnsubscribers.length = 0;
+    this.touchControls.dispose();
+    this.leaderboardPanel.dispose();
+    this.mutationModal.dispose();
+    this.mutations.dispose();
+    this.combat.dispose();
+    this.audio.dispose();
+    this.hud.dispose();
+    this.input.dispose();
+    this.entities.dispose();
+    this.world.dispose();
+    this.assets.dispose();
+    this.events.clear();
+    this.renderer.dispose();
+  }
+
+  private enterStartMenu(): void {
+    this.mode = 'menu';
+    this.timeScale = 1.0;
+    this.input.setInputLocked(true);
+    this.hud.setGameplayVisible(false);
+    this.touchControls.setGameplayVisible(false);
+    this.leaderboardPanel.showStartScreen(this.saveManager.load());
+  }
+
+  private returnToStartMenu(): void {
+    this.hud.clearFloatingTexts();
+    this.combat.resetForNewRun();
+    this.player.respawn();
+    this.entities.calmAllAnimals();
+    this.enterStartMenu();
+  }
+
+  private startNewRun(): void {
+    this.saveManager.clear();
+    this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    this.survivalTime = 0;
+    this.killsCount = 0;
+    this.apexKills = 0;
+    this.autoSaveAccum = 0;
+    this.hitstopTimer = 0;
+    this.timeScale = 1.0;
+
+    this.hud.clearFloatingTexts();
+    this.hud.setSurvivalTime(0);
+    this.leaderboardPanel.hideStartScreen();
+    this.leaderboardPanel.hideGameOver();
+    this.leaderboardPanel.hideLeaderboard();
+
+    this.combat.respawnPlayer();
+    this.cameraRig.snapToTarget(this.player.position);
+
+    this.mode = 'playing';
+    this.input.setInputLocked(false);
+    this.hud.setGameplayVisible(true);
+    this.touchControls.setGameplayVisible(true);
+  }
+
+  private continueSavedRun(): void {
+    const snap = this.saveManager.load();
+    if (!snap) {
+      this.startNewRun();
+      return;
+    }
+
+    this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    this.survivalTime = snap.survivalTime;
+    this.killsCount = snap.killsCount;
+    this.apexKills = snap.apexKills;
+    this.autoSaveAccum = 0;
+    this.hitstopTimer = 0;
+    this.timeScale = 1.0;
+
+    this.hud.clearFloatingTexts();
+    this.hud.setSurvivalTime(this.survivalTime);
+    this.leaderboardPanel.hideStartScreen();
+    this.leaderboardPanel.hideGameOver();
+    this.leaderboardPanel.hideLeaderboard();
+
+    this.combat.resetForNewRun();
+    // Restore mutations first so maxHp, chimera rig, and cameraRig.scaleFactor match saved run
+    this.mutations.restoreFromIds(snap.activeDNAIds);
+    this.player.restoreState(snap.playerX, snap.playerZ, snap.hp, snap.xp);
+    this.entities.calmAllAnimals();
+    this.cameraRig.snapToTarget(this.player.position);
+
+    this.mode = 'playing';
+    this.input.setInputLocked(false);
+    this.hud.setGameplayVisible(true);
+    this.touchControls.setGameplayVisible(true);
+    this.events.emit('hud:toast', {
+      message: `Permainan dilanjutkan (${snap.activeDNAIds.length}/5 DNA • PWR ${this.mutations.getPowerScore()})`,
+      accentColor: '#5eead4',
+    });
+  }
+
+  private async openMenuLeaderboard(): Promise<void> {
+    this.leaderboardPanel.showLeaderboardLoading(false);
+    const result = await this.leaderboard.getTop10();
+    if (this.mode === 'menu') {
+      this.leaderboardPanel.showLeaderboard(result.entries, result.source, false);
+    }
+  }
+
+  private async openPauseLeaderboard(): Promise<void> {
+    this.mode = 'paused';
+    this.input.setInputLocked(true);
+    this.touchControls.setGameplayVisible(false);
+    this.saveCurrentRun();
+
+    this.leaderboardPanel.showLeaderboardLoading(true);
+    const result = await this.leaderboard.getTop10();
+    if (this.mode === 'paused') {
+      this.leaderboardPanel.showLeaderboard(result.entries, result.source, true);
+    }
+  }
+
+  private closeLeaderboard(): void {
+    this.leaderboardPanel.hideLeaderboard();
+    if (this.mode === 'paused') {
+      this.mode = 'playing';
+      this.input.setInputLocked(false);
+      this.touchControls.setGameplayVisible(true);
+    }
+  }
+
+  private async handlePlayerDeath(): Promise<void> {
+    if (this.mode === 'gameover') return;
+    this.mode = 'gameover';
+    this.timeScale = 1.0;
+    this.input.setInputLocked(true);
+    this.touchControls.setGameplayVisible(false);
+
+    // Clear active save immediately so defeated runs cannot be resumed
+    this.saveManager.clear();
+
+    const dnaIds = this.mutations.getActiveDNA().map((d) => d.id);
+    const powerScore = this.mutations.getPowerScore();
+    const sessionId =
+      this.currentRunSessionId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    // Show Game Over immediately with loading spinner while submitting to Supabase
+    this.leaderboardPanel.showGameOver({
+      powerScore,
+      survivalTime: this.survivalTime,
+      killsCount: this.killsCount,
+      apexKills: this.apexKills,
+      dnaIds,
+    });
+
+    const submitResult = await this.leaderboard.submitRun({
+      playerName: this.playerName,
+      powerScore,
+      survivalTime: this.survivalTime,
+      killsCount: this.killsCount,
+      apexKills: this.apexKills,
+      dnaIds,
+      sessionId,
+    });
+
+    if (this.mode === 'gameover') {
+      this.leaderboardPanel.showGameOver({
+        powerScore,
+        survivalTime: this.survivalTime,
+        killsCount: this.killsCount,
+        apexKills: this.apexKills,
+        dnaIds,
+        submitResult,
+      });
+    }
+  }
+
+  private saveIfPlaying(): void {
+    if (this.mode === 'playing' && !this.player.isDead) {
+      this.saveCurrentRun();
+    }
+  }
+
+  private saveCurrentRun(): void {
+    if (this.player.isDead || this.player.hp <= 0) return;
+    this.autoSaveAccum = 0;
+    this.saveManager.save({
+      version: 1,
+      playerX: this.player.position.x,
+      playerZ: this.player.position.z,
+      hp: this.player.hp,
+      maxHp: this.player.maxHp,
+      xp: this.player.xp,
+      activeDNAIds: this.mutations.getActiveDNA().map((d) => d.id),
+      survivalTime: this.survivalTime,
+      killsCount: this.killsCount,
+      apexKills: this.apexKills,
+      powerScore: this.mutations.getPowerScore(),
+      timestamp: Date.now(),
+    });
+  }
+
+  private tick(timestamp: number): void {
+    this.rafId = requestAnimationFrame(this.tickBound);
+
+    const rawDt = (timestamp - this.lastTimestamp) * 0.001;
+    this.lastTimestamp = timestamp;
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+
+    if (this.mode === 'menu') {
+      // Live orbiting 3D island background
+      this.elapsedSeconds += dt;
+      this.world.update(dt, this.elapsedSeconds);
+      this.entities.update(dt, this.player.position, this.cameraRig.camera.quaternion);
+      this.cameraRig.updateMenuOrbit(dt);
+      this.updateShadowCameraFollow();
+      this.renderer.render(this.scene, this.cameraRig.camera);
+      return;
+    }
+
+    if (this.mode === 'paused') {
+      // Freeze gameplay cleanly while rendering the current frame
+      this.renderer.render(this.scene, this.cameraRig.camera);
+      this.hud.updateFps(rawDt > 0 ? rawDt : dt);
+      return;
+    }
+
+    const simDt = dt * this.timeScale;
+    this.elapsedSeconds += simDt;
+
+    // Input zoom remains responsive during active gameplay outside Purge Modal
+    const zoomDelta = this.input.consumeZoomDelta();
+    if (zoomDelta !== 0 && this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+      this.cameraRig.applyZoomDelta(zoomDelta);
+    }
+
+    if (this.mode === 'playing' && !this.player.isDead) {
+      this.survivalTime += simDt;
+      this.hud.setSurvivalTime(this.survivalTime);
+
+      this.autoSaveAccum += dt;
+      if (this.autoSaveAccum >= AUTO_SAVE_INTERVAL_SEC && !this.mutations.isPurgeModalOpen()) {
+        this.saveCurrentRun();
+      }
+    }
+
+    // Brief melee hitstop (~45ms) freezes combat simulation for crisp impact feel
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+    } else {
+      this.input.getMoveVector(this.moveBuffer);
+      if (this.mode === 'playing') {
+        this.combat.update(simDt, this.input, this.cameraRig.camera);
+        const hitstop = this.combat.consumeHitstop();
+        if (hitstop > 0) {
+          this.hitstopTimer = hitstop;
+        }
+      }
+
+      this.player.update(simDt, this.moveBuffer);
+      this.animalAI.update(simDt, this.player, (animal) =>
+        this.combat.handleAnimalAttackPlayer(animal),
+      );
+      this.entities.update(simDt, this.player.position, this.cameraRig.camera.quaternion);
+      this.world.update(simDt, this.elapsedSeconds);
+    }
+
+    this.cameraRig.update(dt, this.player.position);
+    this.updateShadowCameraFollow();
+
+    this.renderer.render(this.scene, this.cameraRig.camera);
+    this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
+    this.hud.updateMinimap(
+      dt,
+      this.player.position,
+      this.player.facingYaw,
+      this.entities.getAnimals(),
+      this.entities.getOrbs(),
+      this.elapsedSeconds,
+    );
+    this.hud.updateFps(rawDt > 0 ? rawDt : dt);
+  }
+
+  private updateShadowCameraFollow(): void {
+    // Snap light follow to coarse world increments to minimize shadow shimmer on movement
+    const snap = 0.5;
+    const sx = Math.round(this.player.position.x / snap) * snap;
+    const sy = Math.round(this.player.position.y / snap) * snap;
+    const sz = Math.round(this.player.position.z / snap) * snap;
+
+    this.sunLight.target.position.set(sx, sy, sz);
+    this.sunLight.position.set(
+      sx + this.sunOffset.x,
+      sy + this.sunOffset.y,
+      sz + this.sunOffset.z,
+    );
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private handleResize(): void {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setSize(width, height, false);
+    this.cameraRig.resize(width, height);
+  }
+}

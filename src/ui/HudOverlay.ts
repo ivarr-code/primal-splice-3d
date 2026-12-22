@@ -1,0 +1,676 @@
+import * as THREE from 'three';
+import {
+  hexToCss,
+  TIER_COLORS,
+  type AnimalData,
+  type SynergyDef,
+} from '../data/animals';
+import { BIOMES, PLAYABLE_RADIUS, type BiomeConfig } from '../data/biomes';
+import type {
+  DamageKind,
+  EventBus,
+  SkillSlotHudState,
+  WorldPoint,
+} from '../core/EventBus';
+import type { Animal } from '../entities/Animal';
+import type { DnaOrb } from '../entities/DnaOrb';
+import { formatSurvivalTime } from '../systems/LeaderboardService';
+
+const SLOT_LABELS = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'] as const;
+const SKILL_KEY_LABELS = ['1 / Q', '2 / E', '3 / R'] as const;
+
+const HEART_SVG = `<svg class="hud-icon hud-icon--hp" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
+const DNA_SVG = `<svg class="hud-icon hud-icon--dna" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3c0 5 10 5 10 10s-10 5-10 8"/><path d="M17 3c0 5-10 5-10 10s10 5 10 8"/><line x1="8.5" y1="6.5" x2="15.5" y2="6.5"/><line x1="8.5" y1="17.5" x2="15.5" y2="17.5"/></svg>`;
+const BIOMASS_SVG = `<svg class="hud-icon hud-icon--xp" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L15.2 8.6L22 9.8L17 14.8L18.2 21.6L12 18.2L5.8 21.6L7 14.8L2 9.8L8.8 8.6L12 2Z"/></svg>`;
+const SOUND_ON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+const SOUND_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+const TROPHY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+
+interface FloatingDamageEntry {
+  el: HTMLElement;
+  worldPos: THREE.Vector3;
+  age: number;
+  duration: number;
+  driftX: number;
+}
+
+interface DesktopSkillSlotRefs {
+  root: HTMLElement;
+  keyEl: HTMLElement;
+  nameEl: HTMLElement;
+  tierEl: HTMLElement;
+  cdFillEl: HTMLElement;
+  cdTextEl: HTMLElement;
+}
+
+/**
+ * Lightweight DOM/CSS HUD overlay displaying live HP, Bio-Mass/XP, Power Score,
+ * 5 visual DNA slots with Tier badges, active Synergy pills, circular HTML5 Canvas Mini-Map,
+ * survival timer, Audio Mute & Pause/Leaderboard controls, auto-save indicator,
+ * Desktop 3-skill bar, floating damage numbers, DNA Orb prompt, and toasts.
+ */
+export class HudOverlay {
+  private readonly rootEl: HTMLElement;
+  private readonly gameplayLayerEl: HTMLElement;
+  private readonly hpFillEl: HTMLElement;
+  private readonly hpTextEl: HTMLElement;
+  private readonly xpValueEl: HTMLElement;
+  private readonly powerValueEl: HTMLElement;
+  private readonly dnaCountEl: HTMLElement;
+  private readonly dnaSlotEls: HTMLElement[] = [];
+  private readonly synergyWrapEl: HTMLElement;
+  private readonly biomeDotEl: HTMLElement;
+  private readonly biomeZoneEl: HTMLElement;
+  private readonly biomeNameEl: HTMLElement;
+
+  private readonly timerEl: HTMLElement;
+  private readonly muteBtnEl: HTMLButtonElement;
+  private readonly pauseBtnEl: HTMLButtonElement;
+  private readonly fpsEl: HTMLElement;
+  private readonly savedPillEl: HTMLElement;
+  private readonly minimapCanvas: HTMLCanvasElement;
+  private readonly minimapCtx: CanvasRenderingContext2D | null;
+
+  private readonly skillBarEl: HTMLElement;
+  private readonly skillSlotRefs: DesktopSkillSlotRefs[] = [];
+  private readonly floatingLayerEl: HTMLElement;
+  private readonly orbPromptEl: HTMLElement;
+  private readonly orbPromptKeyEl: HTMLElement;
+  private readonly orbPromptTextEl: HTMLElement;
+  private readonly toastEl: HTMLElement;
+
+  private readonly floatingTexts: FloatingDamageEntry[] = [];
+  private readonly projVec = new THREE.Vector3();
+  private readonly unsubscribers: Array<() => void> = [];
+
+  private toastTimeoutId: number | null = null;
+  private savedTimeoutId: number | null = null;
+  private toggleMuteHandler: (() => void) | null = null;
+  private openLeaderboardHandler: (() => void) | null = null;
+
+  private fpsAccumTime = 0;
+  private fpsFrames = 0;
+  private minimapAccum = 0;
+  private lastTimerSeconds = -1;
+
+  private readonly onMuteClickBound: () => void;
+  private readonly onPauseClickBound: () => void;
+
+  constructor(
+    container: HTMLElement,
+    events: EventBus,
+    initialBiome: BiomeConfig,
+    initialMuted = false,
+  ) {
+    this.rootEl = container;
+    this.rootEl.innerHTML = '';
+
+    this.gameplayLayerEl = document.createElement('div');
+    this.gameplayLayerEl.className = 'hud-gameplay-layer';
+
+    // Floating damage numbers layer
+    this.floatingLayerEl = document.createElement('div');
+    this.floatingLayerEl.className = 'hud-floating-layer';
+
+    const topBar = document.createElement('div');
+    topBar.className = 'hud-top';
+
+    // Left column: Status card + Active Synergy pills
+    const leftCol = document.createElement('div');
+    leftCol.className = 'hud-left-col';
+
+    const statusPanel = document.createElement('div');
+    statusPanel.className = 'hud-panel hud-status';
+
+    const hpRow = document.createElement('div');
+    hpRow.className = 'hud-row';
+    hpRow.innerHTML = HEART_SVG;
+
+    const hpTrack = document.createElement('div');
+    hpTrack.className = 'hp-track';
+    this.hpFillEl = document.createElement('div');
+    this.hpFillEl.className = 'hp-fill';
+    hpTrack.appendChild(this.hpFillEl);
+
+    this.hpTextEl = document.createElement('span');
+    this.hpTextEl.className = 'hud-value';
+    this.hpTextEl.textContent = '100/100';
+    hpRow.append(hpTrack, this.hpTextEl);
+
+    const dnaRow = document.createElement('div');
+    dnaRow.className = 'hud-row';
+    dnaRow.innerHTML = DNA_SVG;
+
+    const slotsWrap = document.createElement('div');
+    slotsWrap.className = 'dna-slots';
+    for (let i = 0; i < 5; i++) {
+      const slot = document.createElement('div');
+      slot.className = 'dna-slot';
+      slot.title = `Slot DNA ${i + 1}: Kosong`;
+      this.dnaSlotEls.push(slot);
+      slotsWrap.appendChild(slot);
+    }
+
+    this.dnaCountEl = document.createElement('span');
+    this.dnaCountEl.className = 'hud-value';
+    this.dnaCountEl.textContent = '0/5';
+    dnaRow.append(slotsWrap, this.dnaCountEl);
+
+    const xpRow = document.createElement('div');
+    xpRow.className = 'hud-row hud-row--xp';
+    xpRow.innerHTML = BIOMASS_SVG;
+
+    this.xpValueEl = document.createElement('span');
+    this.xpValueEl.className = 'hud-xp-value';
+    this.xpValueEl.textContent = '0 XP';
+
+    this.powerValueEl = document.createElement('span');
+    this.powerValueEl.className = 'hud-power-pill';
+    this.powerValueEl.textContent = 'PWR 0';
+
+    xpRow.append(this.xpValueEl, this.powerValueEl);
+    statusPanel.append(hpRow, dnaRow, xpRow);
+
+    this.synergyWrapEl = document.createElement('div');
+    this.synergyWrapEl.className = 'hud-synergies';
+
+    leftCol.append(statusPanel, this.synergyWrapEl);
+
+    // Center: Biome badge
+    const biomeBadge = document.createElement('div');
+    biomeBadge.className = 'hud-panel hud-biome';
+
+    this.biomeDotEl = document.createElement('span');
+    this.biomeDotEl.className = 'biome-dot';
+
+    this.biomeZoneEl = document.createElement('span');
+    this.biomeZoneEl.className = 'biome-zone';
+
+    this.biomeNameEl = document.createElement('span');
+    biomeBadge.append(this.biomeDotEl, this.biomeZoneEl, this.biomeNameEl);
+
+    // Right column: Utility buttons + Circular Mini-Map + Auto-save indicator
+    const rightCol = document.createElement('div');
+    rightCol.className = 'hud-right-col';
+
+    const utilBar = document.createElement('div');
+    utilBar.className = 'hud-util-bar';
+
+    this.timerEl = document.createElement('div');
+    this.timerEl.className = 'hud-panel hud-timer';
+    this.timerEl.textContent = '00:00';
+
+    this.muteBtnEl = document.createElement('button');
+    this.muteBtnEl.type = 'button';
+    this.muteBtnEl.className = 'hud-panel hud-icon-btn';
+    this.muteBtnEl.title = 'Mute / Unmute Audio';
+
+    this.pauseBtnEl = document.createElement('button');
+    this.pauseBtnEl.type = 'button';
+    this.pauseBtnEl.className = 'hud-panel hud-icon-btn';
+    this.pauseBtnEl.title = 'Jeda & Papan Peringkat (P)';
+    this.pauseBtnEl.innerHTML = TROPHY_SVG;
+
+    this.fpsEl = document.createElement('div');
+    this.fpsEl.className = 'hud-panel hud-fps';
+    this.fpsEl.textContent = '-- FPS';
+
+    utilBar.append(this.timerEl, this.muteBtnEl, this.pauseBtnEl, this.fpsEl);
+
+    const minimapWrap = document.createElement('div');
+    minimapWrap.className = 'hud-panel hud-minimap-wrap';
+
+    this.minimapCanvas = document.createElement('canvas');
+    this.minimapCanvas.className = 'hud-minimap-canvas';
+    this.minimapCanvas.width = 124;
+    this.minimapCanvas.height = 124;
+    this.minimapCtx = this.minimapCanvas.getContext('2d');
+    minimapWrap.appendChild(this.minimapCanvas);
+
+    this.savedPillEl = document.createElement('div');
+    this.savedPillEl.className = 'hud-panel hud-saved-pill';
+    this.savedPillEl.textContent = '✓ Tersimpan';
+
+    rightCol.append(utilBar, minimapWrap, this.savedPillEl);
+    topBar.append(leftCol, biomeBadge, rightCol);
+
+    // Toast notification
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'hud-panel hud-toast';
+
+    // Lower-center contextual DNA Orb absorb prompt
+    this.orbPromptEl = document.createElement('div');
+    this.orbPromptEl.className = 'hud-panel hud-orb-prompt';
+
+    this.orbPromptKeyEl = document.createElement('span');
+    this.orbPromptKeyEl.className = 'orb-key-cap';
+    this.orbPromptKeyEl.textContent = 'F';
+
+    this.orbPromptTextEl = document.createElement('span');
+    this.orbPromptTextEl.className = 'orb-prompt-text';
+    this.orbPromptEl.append(this.orbPromptKeyEl, this.orbPromptTextEl);
+
+    // Bottom: Desktop 3-skill bar + minimal controls hint
+    const bottomBar = document.createElement('div');
+    bottomBar.className = 'hud-bottom';
+
+    this.skillBarEl = document.createElement('div');
+    this.skillBarEl.className = 'hud-skill-bar';
+
+    for (let i = 0; i < 3; i++) {
+      const root = document.createElement('div');
+      root.className = 'hud-panel hud-skill-card';
+
+      const cdFillEl = document.createElement('div');
+      cdFillEl.className = 'skill-cd-fill';
+
+      const head = document.createElement('div');
+      head.className = 'skill-card-head';
+
+      const keyEl = document.createElement('span');
+      keyEl.className = 'skill-key-badge';
+      keyEl.textContent = SKILL_KEY_LABELS[i];
+
+      const tierEl = document.createElement('span');
+      tierEl.className = 'skill-tier-badge';
+
+      head.append(keyEl, tierEl);
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'skill-card-name';
+
+      const cdTextEl = document.createElement('div');
+      cdTextEl.className = 'skill-cd-text';
+
+      root.append(cdFillEl, head, nameEl, cdTextEl);
+      this.skillBarEl.appendChild(root);
+      this.skillSlotRefs.push({ root, keyEl, nameEl, tierEl, cdFillEl, cdTextEl });
+    }
+
+    const hint = document.createElement('div');
+    hint.className = 'hud-panel hud-hint';
+    hint.textContent = 'WASD: Gerak  •  Klik/Spasi: Serang  •  1-3/QER: Skill  •  F: Serap  •  P: Jeda';
+    bottomBar.append(this.skillBarEl, hint);
+
+    this.gameplayLayerEl.append(
+      this.floatingLayerEl,
+      topBar,
+      this.toastEl,
+      this.orbPromptEl,
+      bottomBar,
+    );
+    this.rootEl.appendChild(this.gameplayLayerEl);
+
+    this.onMuteClickBound = () => this.toggleMuteHandler?.();
+    this.onPauseClickBound = () => this.openLeaderboardHandler?.();
+    this.muteBtnEl.addEventListener('click', this.onMuteClickBound);
+    this.pauseBtnEl.addEventListener('click', this.onPauseClickBound);
+
+    this.setBiome(initialBiome);
+    this.setHealth(100, 100);
+    this.setXp(0);
+    this.setDnaSlots([null, null, null, null, null]);
+    this.setMutedVisual(initialMuted);
+
+    this.unsubscribers.push(
+      events.on('biome:changed', ({ biome }) => this.setBiome(biome)),
+      events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
+      events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
+      events.on('player:dnaChanged', ({ slots }) => this.setDnaSlots(slots)),
+      events.on('mutation:changed', ({ powerScore, activeSynergies }) => {
+        this.setPowerScore(powerScore);
+        this.setSynergies(activeSynergies);
+      }),
+      events.on('skill:cooldowns', ({ slots }) => this.setSkillCooldowns(slots)),
+      events.on('hud:orbPrompt', ({ animal }) => this.setOrbPrompt(animal)),
+      events.on('hud:toast', ({ message, accentColor }) => this.showToast(message, accentColor)),
+      events.on('save:saved', () => this.flashSavedIndicator()),
+      events.on('audio:muteChanged', ({ muted }) => this.setMutedVisual(muted)),
+      events.on('combat:damage', ({ target, amount, worldPos, kind }) =>
+        this.spawnFloatingDamage(worldPos, amount, target, kind ?? 'normal'),
+      ),
+    );
+  }
+
+  onToggleMute(handler: () => void): void {
+    this.toggleMuteHandler = handler;
+  }
+
+  onOpenLeaderboard(handler: () => void): void {
+    this.openLeaderboardHandler = handler;
+  }
+
+  setGameplayVisible(visible: boolean): void {
+    this.gameplayLayerEl.classList.toggle('is-hidden', !visible);
+  }
+
+  setMutedVisual(muted: boolean): void {
+    this.muteBtnEl.innerHTML = muted ? SOUND_OFF_SVG : SOUND_ON_SVG;
+    this.muteBtnEl.classList.toggle('is-muted', muted);
+    this.muteBtnEl.title = muted ? 'Aktifkan Audio' : 'Bisukan Audio';
+  }
+
+  setSurvivalTime(seconds: number): void {
+    const whole = Math.max(0, Math.floor(seconds));
+    if (whole === this.lastTimerSeconds) return;
+    this.lastTimerSeconds = whole;
+    this.timerEl.textContent = formatSurvivalTime(whole);
+  }
+
+  setBiome(biome: BiomeConfig): void {
+    this.biomeDotEl.style.backgroundColor = biome.accentColor;
+    this.biomeDotEl.style.color = biome.accentColor;
+    this.biomeZoneEl.textContent = `Zona ${biome.zoneIndex}`;
+    this.biomeNameEl.textContent = biome.name;
+  }
+
+  setHealth(current: number, max: number): void {
+    const pct = Math.max(0, Math.min(100, (current / Math.max(1, max)) * 100));
+    this.hpFillEl.style.width = `${pct.toFixed(1)}%`;
+    this.hpFillEl.classList.toggle('is-mid', pct <= 60 && pct > 30);
+    this.hpFillEl.classList.toggle('is-low', pct <= 30);
+    this.hpTextEl.textContent = `${Math.ceil(current)}/${Math.round(max)}`;
+  }
+
+  setXp(xp: number): void {
+    this.xpValueEl.textContent = `${xp} XP`;
+  }
+
+  setPowerScore(powerScore: number): void {
+    this.powerValueEl.textContent = `PWR ${powerScore}`;
+  }
+
+  setSynergies(synergies: readonly SynergyDef[]): void {
+    this.synergyWrapEl.innerHTML = '';
+    for (let i = 0; i < synergies.length; i++) {
+      const syn = synergies[i];
+      const pill = document.createElement('div');
+      pill.className = 'hud-panel hud-synergy-pill';
+      pill.style.borderColor = syn.accentColor;
+      pill.style.color = syn.accentColor;
+      pill.title = syn.description;
+      pill.textContent = `★ ${syn.name}`;
+      this.synergyWrapEl.appendChild(pill);
+    }
+  }
+
+  setDnaSlots(slots: readonly (AnimalData | null)[]): void {
+    let filled = 0;
+    for (let i = 0; i < this.dnaSlotEls.length; i++) {
+      const el = this.dnaSlotEls[i];
+      const animal = slots[i];
+      if (animal) {
+        filled++;
+        const tierHex = hexToCss(TIER_COLORS[animal.tier]);
+        const bgHex = hexToCss(animal.color);
+        el.classList.add('is-filled');
+        el.style.borderColor = tierHex;
+        el.style.backgroundColor = bgHex;
+        el.title = `${animal.name} (T${animal.tier}) — ${animal.statSummary} | Skill: ${animal.skill.name}`;
+        el.innerHTML = `<span class="dna-slot-code">${animal.iconCode}</span><span class="dna-slot-tier" style="background:${tierHex}">T${animal.tier}</span>`;
+      } else {
+        el.classList.remove('is-filled');
+        el.style.borderColor = '';
+        el.style.backgroundColor = '';
+        el.title = `${SLOT_LABELS[i]}: Kosong`;
+        el.innerHTML = '';
+      }
+    }
+    this.dnaCountEl.textContent = `${filled}/${this.dnaSlotEls.length}`;
+  }
+
+  setSkillCooldowns(slots: readonly SkillSlotHudState[]): void {
+    this.skillBarEl.classList.toggle('is-visible', slots.length > 0);
+    for (let i = 0; i < this.skillSlotRefs.length; i++) {
+      const ref = this.skillSlotRefs[i];
+      const slot = slots[i];
+      if (!slot) {
+        ref.root.classList.remove('is-visible');
+        continue;
+      }
+
+      ref.root.classList.add('is-visible');
+      const tierHex = hexToCss(TIER_COLORS[slot.animal.tier]);
+      ref.root.style.borderColor = tierHex;
+      ref.tierEl.textContent = `T${slot.animal.tier}`;
+      ref.tierEl.style.color = tierHex;
+      ref.nameEl.textContent = slot.animal.skill.name;
+
+      const onCd = slot.remainingCooldown > 0.05;
+      ref.root.classList.toggle('is-cooldown', onCd);
+      if (onCd) {
+        const pct = Math.min(100, (slot.remainingCooldown / Math.max(0.1, slot.totalCooldown)) * 100);
+        ref.cdFillEl.style.height = `${pct.toFixed(1)}%`;
+        ref.cdTextEl.textContent = `${slot.remainingCooldown.toFixed(1)}s`;
+      } else {
+        ref.cdFillEl.style.height = '0%';
+        ref.cdTextEl.textContent = '';
+      }
+    }
+  }
+
+  setOrbPrompt(animal: AnimalData | null): void {
+    if (!animal) {
+      this.orbPromptEl.classList.remove('is-visible');
+      return;
+    }
+
+    const tierColor = hexToCss(TIER_COLORS[animal.tier]);
+    this.orbPromptEl.style.borderColor = tierColor;
+    this.orbPromptKeyEl.style.borderColor = tierColor;
+    this.orbPromptTextEl.textContent = `Serap DNA: ${animal.name}`;
+    this.orbPromptEl.classList.add('is-visible');
+  }
+
+  showToast(message: string, accentColor = '#5eead4'): void {
+    if (this.toastTimeoutId !== null) {
+      window.clearTimeout(this.toastTimeoutId);
+    }
+    this.toastEl.textContent = message;
+    this.toastEl.style.borderColor = accentColor;
+    this.toastEl.classList.add('is-visible');
+    this.toastTimeoutId = window.setTimeout(() => {
+      this.toastEl.classList.remove('is-visible');
+      this.toastTimeoutId = null;
+    }, 2800);
+  }
+
+  flashSavedIndicator(): void {
+    if (this.savedTimeoutId !== null) {
+      window.clearTimeout(this.savedTimeoutId);
+    }
+    this.savedPillEl.classList.add('is-visible');
+    this.savedTimeoutId = window.setTimeout(() => {
+      this.savedPillEl.classList.remove('is-visible');
+      this.savedTimeoutId = null;
+    }, 1900);
+  }
+
+  clearFloatingTexts(): void {
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      this.floatingTexts[i].el.remove();
+    }
+    this.floatingTexts.length = 0;
+  }
+
+  spawnFloatingDamage(
+    worldPos: WorldPoint,
+    amount: number,
+    target: 'player' | 'animal',
+    kind: DamageKind = 'normal',
+  ): void {
+    const el = document.createElement('div');
+    const kindClass = target === 'player' ? 'player' : kind;
+    el.className = `floating-dmg floating-dmg--${kindClass}`;
+    el.textContent = kind === 'crit' ? `-${Math.round(amount)}!` : `-${Math.round(amount)}`;
+    this.floatingLayerEl.appendChild(el);
+
+    this.floatingTexts.push({
+      el,
+      worldPos: new THREE.Vector3(worldPos.x, worldPos.y, worldPos.z),
+      age: 0,
+      duration: 0.78,
+      driftX: (Math.random() - 0.5) * 28,
+    });
+  }
+
+  updateFloatingTexts(dt: number, camera: THREE.Camera, width: number, height: number): void {
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const item = this.floatingTexts[i];
+      item.age += dt;
+      const t = item.age / item.duration;
+      if (t >= 1) {
+        item.el.remove();
+        this.floatingTexts.splice(i, 1);
+        continue;
+      }
+
+      this.projVec.copy(item.worldPos);
+      this.projVec.y += t * 1.15;
+      this.projVec.project(camera);
+
+      if (this.projVec.z > 1) {
+        item.el.style.opacity = '0';
+        continue;
+      }
+
+      const sx = (this.projVec.x * 0.5 + 0.5) * width + item.driftX * t;
+      const sy = (-this.projVec.y * 0.5 + 0.5) * height - t * 24;
+      const scale = t < 0.16 ? 0.85 + (t / 0.16) * 0.3 : 1.15 - (t - 0.16) * 0.25;
+
+      item.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(2)})`;
+      item.el.style.opacity = `${Math.max(0, 1 - Math.pow(t, 2.2)).toFixed(2)}`;
+    }
+  }
+
+  /** Renders the circular island Mini-Map throttled to ~16 FPS for low overhead. */
+  updateMinimap(
+    dt: number,
+    playerPos: THREE.Vector3,
+    playerYaw: number,
+    animals: readonly Animal[],
+    orbs: readonly DnaOrb[],
+    elapsed: number,
+  ): void {
+    if (!this.minimapCtx) return;
+    this.minimapAccum += dt;
+    if (this.minimapAccum < 0.06) return;
+    this.minimapAccum = 0;
+
+    const ctx = this.minimapCtx;
+    const size = this.minimapCanvas.width;
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const mapRadius = size * 0.45;
+    const scale = mapRadius / PLAYABLE_RADIUS;
+
+    ctx.clearRect(0, 0, size, size);
+
+    // Circular ocean background
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
+    ctx.fillStyle = '#145875';
+    ctx.fill();
+
+    // 3 concentric biome zones (outermost -> innermost)
+    const drawRing = (worldRadius: number, fill: string, stroke?: string): void => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, worldRadius * scale, 0, Math.PI * 2);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    };
+
+    drawRing(BIOMES[2].maxRadius, '#9c5a34', 'rgba(255,255,255,0.22)');
+    drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
+    drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
+
+    // Wildlife dots colored by Tier
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
+      if (!a.alive) continue;
+      const mx = cx + a.position.x * scale;
+      const my = cy + a.position.z * scale;
+      const tier = a.data.tier;
+
+      ctx.beginPath();
+      ctx.arc(mx, my, tier === 3 ? 3.2 : tier === 2 ? 2.4 : 1.9, 0, Math.PI * 2);
+      ctx.fillStyle = tier === 3 ? '#fb7185' : tier === 2 ? '#fbbf24' : '#e2f8e9';
+      ctx.fill();
+    }
+
+    // Glowing DNA Orb dots
+    const orbPulse = 2.6 + Math.sin(elapsed * 7) * 0.8;
+    for (let i = 0; i < orbs.length; i++) {
+      const orb = orbs[i];
+      if (orb.isExpired) continue;
+      const ox = cx + orb.position.x * scale;
+      const oy = cy + orb.position.z * scale;
+
+      ctx.beginPath();
+      ctx.arc(ox, oy, orbPulse, 0, Math.PI * 2);
+      ctx.fillStyle = hexToCss(TIER_COLORS[orb.animal.tier]);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Directional player chevron at current world position
+    const px = cx + playerPos.x * scale;
+    const py = cy + playerPos.z * scale;
+    const angle = Math.atan2(Math.sin(playerYaw), Math.cos(playerYaw));
+
+    ctx.save();
+    ctx.translate(px, py);
+    // In canvas 2D: +X is right, +Y is south (+Z in Three.js)
+    ctx.rotate(-angle);
+    ctx.beginPath();
+    ctx.moveTo(0, 6.2);
+    ctx.lineTo(-4.2, -4.4);
+    ctx.lineTo(0, -2.2);
+    ctx.lineTo(4.2, -4.4);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  updateFps(dt: number): void {
+    this.fpsAccumTime += dt;
+    this.fpsFrames += 1;
+
+    if (this.fpsAccumTime >= 0.25) {
+      const fps = Math.round(this.fpsFrames / this.fpsAccumTime);
+      this.fpsEl.textContent = `${fps} FPS`;
+      this.fpsAccumTime = 0;
+      this.fpsFrames = 0;
+    }
+  }
+
+  dispose(): void {
+    if (this.toastTimeoutId !== null) {
+      window.clearTimeout(this.toastTimeoutId);
+      this.toastTimeoutId = null;
+    }
+    if (this.savedTimeoutId !== null) {
+      window.clearTimeout(this.savedTimeoutId);
+      this.savedTimeoutId = null;
+    }
+    this.muteBtnEl.removeEventListener('click', this.onMuteClickBound);
+    this.pauseBtnEl.removeEventListener('click', this.onPauseClickBound);
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.clearFloatingTexts();
+    this.gameplayLayerEl.remove();
+  }
+}

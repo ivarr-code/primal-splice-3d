@@ -1,0 +1,635 @@
+import * as THREE from 'three';
+import { TIER_COLORS, type AnimalData, type AnimalId } from '../data/animals';
+import type { DamageKind, EventBus, SkillSlotHudState } from '../core/EventBus';
+import type { InputManager } from '../core/InputManager';
+import type { Animal, DotKind } from '../entities/Animal';
+import type { DnaOrb } from '../entities/DnaOrb';
+import type { EntityManager } from '../entities/EntityManager';
+import type { Player } from '../entities/Player';
+
+const MELEE_RANGE = 3.15;
+const MELEE_HALF_ARC_COS = Math.cos((130 * Math.PI) / 360);
+const ORB_INTERACT_RADIUS = 3.1;
+const HITSTOP_DURATION = 0.045;
+const CRIT_MULTIPLIER = 1.6;
+
+interface ActiveChargeAttack {
+  remaining: number;
+  damage: number;
+  knockback: number;
+  hitIds: Set<number>;
+}
+
+/**
+ * Handles player melee attacks (with dynamic Crit & Armor), all 7 species Active Skills
+ * across up to 3 prioritized skill slots, Bleed & Poison DoT ticks, hitstop, knockback,
+ * VFX, player respawn, and DNA Orb proximity absorption.
+ */
+export class CombatSystem {
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly rayHit = new THREE.Vector3();
+  private readonly pointerNdc = new THREE.Vector2();
+
+  private activePromptOrb: DnaOrb | null = null;
+  private hitstopRequested = 0;
+
+  private skillSlots: AnimalData[] = [];
+  private readonly skillCooldowns = new Map<AnimalId, number>();
+  private activeCharge: ActiveChargeAttack | null = null;
+  private hudCooldownSyncAccum = 0;
+  private readonly unsubscribers: Array<() => void> = [];
+
+  constructor(
+    private readonly player: Player,
+    private readonly entities: EntityManager,
+    private readonly events: EventBus,
+  ) {
+    this.unsubscribers.push(
+      this.events.on('mutation:changed', ({ skillSlots }) => {
+        this.skillSlots = [...skillSlots];
+        this.emitSkillHudState();
+      }),
+      this.events.on('player:respawned', () => {
+        this.skillCooldowns.clear();
+        this.activeCharge = null;
+        this.emitSkillHudState();
+      }),
+    );
+  }
+
+  consumeHitstop(): number {
+    const t = this.hitstopRequested;
+    this.hitstopRequested = 0;
+    return t;
+  }
+
+  update(dt: number, input: InputManager, camera: THREE.Camera): void {
+    // 1. Tick skill cooldowns
+    let anyCdTicking = false;
+    for (const [id, remaining] of this.skillCooldowns) {
+      if (remaining > 0) {
+        const next = Math.max(0, remaining - dt);
+        if (next === 0) {
+          this.skillCooldowns.delete(id);
+        } else {
+          this.skillCooldowns.set(id, next);
+        }
+        anyCdTicking = true;
+      }
+    }
+
+    this.hudCooldownSyncAccum += dt;
+    if (anyCdTicking && this.hudCooldownSyncAccum >= 0.08) {
+      this.hudCooldownSyncAccum = 0;
+      this.emitSkillHudState();
+    } else if (!anyCdTicking && this.hudCooldownSyncAccum >= 0.25) {
+      this.hudCooldownSyncAccum = 0;
+      this.emitSkillHudState();
+    }
+
+    // 2. Process ongoing Antler Charge hitbox sweep
+    if (this.activeCharge) {
+      this.updateActiveCharge(dt);
+    }
+
+    // 3. Process Bleed & Poison DoTs on all living animals
+    this.updateAnimalDots(dt);
+
+    // 4. Handle basic melee attack input
+    const attackReq = input.consumeAttackRequest();
+    if (attackReq && !this.player.isDead) {
+      let aimYaw = this.player.facingYaw;
+      if (attackReq.usePointerAim) {
+        const computed = this.computeAimYawFromPointer(attackReq.ndcX, attackReq.ndcY, camera);
+        if (computed !== null) {
+          aimYaw = computed;
+        }
+      }
+      this.tryPlayerMeleeAttack(aimYaw);
+    }
+
+    // 5. Handle active skill slot triggers (1/2/3 or Q/E/R or mobile buttons)
+    const skillSlotIndex = input.consumeSkillRequest();
+    if (skillSlotIndex !== null && !this.player.isDead) {
+      this.tryActivateSkillSlot(skillSlotIndex);
+    }
+
+    // 6. Track nearest DNA Orb for prompt & absorption
+    const nearestOrb = this.player.isDead
+      ? null
+      : this.entities.findNearestOrb(this.player.position, ORB_INTERACT_RADIUS);
+
+    if (nearestOrb !== this.activePromptOrb) {
+      this.activePromptOrb = nearestOrb;
+      this.events.emit('hud:orbPrompt', {
+        animal: nearestOrb ? nearestOrb.animal : null,
+      });
+    }
+
+    // 7. Handle DNA Orb absorb input ([F] or mobile Serap button)
+    if (input.consumeInteractRequest() && !this.player.isDead && nearestOrb) {
+      this.collectOrb(nearestOrb);
+    }
+  }
+
+  /** Called by AnimalAISystem when a creature finishes its attack telegraph in range. */
+  handleAnimalAttackPlayer(animal: Animal): void {
+    if (this.player.isDead || !animal.alive) return;
+
+    const dx = this.player.position.x - animal.position.x;
+    const dz = this.player.position.z - animal.position.z;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 1e-4 ? dx / dist : Math.sin(animal.facingYaw);
+    const dirZ = dist > 1e-4 ? dz / dist : Math.cos(animal.facingYaw);
+
+    const appliedDamage = this.player.takeDamage(animal.data.attack, dirX, dirZ, 7.5);
+    if (appliedDamage <= 0) return;
+
+    this.entities.spawnImpactParticles(
+      {
+        x: this.player.position.x,
+        y: this.player.position.y + 1.0,
+        z: this.player.position.z,
+      },
+      this.player.isShellGuarded ? 0x4ade80 : 0xff5c5c,
+      7,
+      4.8,
+    );
+
+    this.events.emit('combat:damage', {
+      target: 'player',
+      amount: appliedDamage,
+      worldPos: {
+        x: this.player.position.x,
+        y: this.player.position.y + 2.0,
+        z: this.player.position.z,
+      },
+      kind: 'normal',
+    });
+  }
+
+  /** Resets combat cooldowns, charge sweeps, and orb prompts for a fresh run. */
+  resetForNewRun(): void {
+    this.skillCooldowns.clear();
+    this.activeCharge = null;
+    this.activePromptOrb = null;
+    this.hitstopRequested = 0;
+    this.events.emit('hud:orbPrompt', { animal: null });
+    this.emitSkillHudState();
+  }
+
+  /** Resets player at island center with full HP (MutationSystem listens to respawned -> 0/5). */
+  respawnPlayer(): void {
+    this.resetForNewRun();
+    this.player.respawn();
+    this.entities.calmAllAnimals();
+    this.events.emit('hud:toast', {
+      message: 'Mulai perburuan baru sebagai manusia dasar (0/5 DNA)',
+      accentColor: '#67d453',
+    });
+  }
+
+  dispose(): void {
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+  }
+
+  private tryPlayerMeleeAttack(aimYaw: number): void {
+    if (!this.player.tryStartAttack(aimYaw)) return;
+
+    this.events.emit('combat:swing', {});
+    this.entities.spawnSlashEffect(this.player.position, aimYaw, 0xbefcf5, 1.0);
+    const hitCount = this.applyArcHit(
+      aimYaw,
+      MELEE_RANGE,
+      MELEE_HALF_ARC_COS,
+      this.player.attackDamage,
+      10.5,
+      'normal',
+    );
+    if (hitCount > 0) {
+      this.hitstopRequested = Math.max(this.hitstopRequested, HITSTOP_DURATION);
+    }
+  }
+
+  private tryActivateSkillSlot(slotIndex: number): void {
+    if (this.player.isLeaping) return;
+    const animal = this.skillSlots[slotIndex];
+    if (!animal) return;
+
+    const currentCd = this.skillCooldowns.get(animal.id) ?? 0;
+    if (currentCd > 0) return;
+
+    const yaw = this.player.facingYaw;
+    const dirX = Math.sin(yaw);
+    const dirZ = Math.cos(yaw);
+
+    this.skillCooldowns.set(animal.id, animal.skill.cooldown);
+    this.emitSkillHudState();
+    this.events.emit('skill:used', { animal });
+
+    switch (animal.id) {
+      case 'rabbit': {
+        // Burst Hop: nimble forward dash + brief invulnerability
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.4, 0.24, 0.45);
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.4, z: this.player.position.z },
+          0xf4ede2,
+          12,
+          5.5,
+        );
+        break;
+      }
+
+      case 'deer': {
+        // Antler Charge: forward ram dash with big knockback
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.25, 0.32, 0.28);
+        this.activeCharge = {
+          remaining: 0.34,
+          damage: Math.round(this.player.attackDamage * 1.55),
+          knockback: 18.5,
+          hitIds: new Set<number>(),
+        };
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.5, z: this.player.position.z },
+          0xe3c398,
+          14,
+          6.0,
+        );
+        break;
+      }
+
+      case 'wolf': {
+        // Savage Bite: fierce lunge bite + Bleed DoT
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 1.4, 0.14, 0.15);
+        this.entities.spawnSlashEffect(this.player.position, yaw, 0xff7b7b, 1.12);
+        const bleedDur = 3.5 * this.player.dotDurationMult;
+        const hits = this.applyArcHit(
+          yaw,
+          3.4,
+          Math.cos((115 * Math.PI) / 360),
+          Math.round(this.player.attackDamage * 1.85),
+          9.0,
+          'skill',
+          { kind: 'bleed', damagePerTick: Math.max(6, Math.round(this.player.attackDamage * 0.32)), duration: bleedDur },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+
+      case 'turtle': {
+        // Shell Guard: 3s 60% damage reduction shield + defensive pulse
+        this.player.activateShellGuard(3.0);
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 1.0, z: this.player.position.z },
+          0x4ade80,
+          18,
+          6.4,
+        );
+        this.applyAoeHit(
+          this.player.position.x,
+          this.player.position.z,
+          3.6,
+          Math.round(this.player.attackDamage * 0.7),
+          14,
+          'skill',
+        );
+        break;
+      }
+
+      case 'eagle': {
+        // Sky Dive: long parabolic leap + landing AoE shockwave
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.8, z: this.player.position.z },
+          0xf2e4c9,
+          12,
+          5.2,
+        );
+        this.player.triggerLeap(dirX, dirZ, 8.2, 0.44, 3.6, () => {
+          const px = this.player.position.x;
+          const pz = this.player.position.z;
+          this.entities.spawnImpactParticles(
+            { x: px, y: this.player.position.y + 0.5, z: pz },
+            0xfbbf24,
+            20,
+            7.4,
+          );
+          const hits = this.applyAoeHit(
+            px,
+            pz,
+            4.6,
+            Math.round(this.player.attackDamage * 1.7),
+            14.5,
+            'skill',
+          );
+          if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        });
+        break;
+      }
+
+      case 'bear': {
+        // Grizzly Cleave: wide 220° heavy claw cleave + strong knockback
+        this.player.tryStartAttack(yaw);
+        this.entities.spawnSlashEffect(this.player.position, yaw, 0xfbbf24, 1.48);
+        const hits = this.applyArcHit(
+          yaw,
+          4.4,
+          Math.cos((220 * Math.PI) / 360),
+          Math.round(this.player.attackDamage * 2.05),
+          17.5,
+          'skill',
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.06);
+        break;
+      }
+
+      case 'scorpion': {
+        // Apex Sting: medium-range piercing tail thrust + strong Poison DoT
+        this.player.triggerTailWhip();
+        this.entities.spawnSlashEffect(this.player.position, yaw, 0x84ff3d, 1.32);
+        const stingTipX = this.player.position.x + dirX * 3.2;
+        const stingTipZ = this.player.position.z + dirZ * 3.2;
+        this.entities.spawnImpactParticles(
+          { x: stingTipX, y: this.player.position.y + 1.0, z: stingTipZ },
+          0xa855f7,
+          14,
+          5.8,
+        );
+        const poisonDur = 4.5 * this.player.dotDurationMult;
+        const hits = this.applyArcHit(
+          yaw,
+          5.2,
+          Math.cos((75 * Math.PI) / 360),
+          Math.round(this.player.attackDamage * 1.8),
+          11.0,
+          'skill',
+          { kind: 'poison', damagePerTick: Math.max(10, Math.round(this.player.attackDamage * 0.42)), duration: poisonDur },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+        break;
+      }
+    }
+  }
+
+  private applyArcHit(
+    aimYaw: number,
+    range: number,
+    halfArcCos: number,
+    baseDamage: number,
+    knockback: number,
+    defaultKind: DamageKind,
+    dot?: { kind: DotKind; damagePerTick: number; duration: number },
+  ): number {
+    const forwardX = Math.sin(aimYaw);
+    const forwardZ = Math.cos(aimYaw);
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+
+    const animals = this.entities.getAnimals();
+    const defeated: Animal[] = [];
+    let hitCount = 0;
+
+    for (let i = 0; i < animals.length; i++) {
+      const animal = animals[i];
+      if (!animal.alive) continue;
+
+      const dx = animal.position.x - px;
+      const dz = animal.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      const effectiveReach = range + animal.data.collisionRadius;
+
+      if (dist > effectiveReach) continue;
+
+      const dirX = dist > 1e-4 ? dx / dist : forwardX;
+      const dirZ = dist > 1e-4 ? dz / dist : forwardZ;
+      const dotProd = dirX * forwardX + dirZ * forwardZ;
+      if (dist > 1.3 && dotProd < halfArcCos) continue;
+
+      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
+      hitCount++;
+      if (killed) defeated.push(animal);
+    }
+
+    this.finalizeDefeatedAnimals(defeated);
+    return hitCount;
+  }
+
+  private applyAoeHit(
+    centerX: number,
+    centerZ: number,
+    radius: number,
+    baseDamage: number,
+    knockback: number,
+    defaultKind: DamageKind,
+  ): number {
+    const animals = this.entities.getAnimals();
+    const defeated: Animal[] = [];
+    let hitCount = 0;
+
+    for (let i = 0; i < animals.length; i++) {
+      const animal = animals[i];
+      if (!animal.alive) continue;
+
+      const dx = animal.position.x - centerX;
+      const dz = animal.position.z - centerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > radius + animal.data.collisionRadius) continue;
+
+      const dirX = dist > 1e-4 ? dx / dist : 1;
+      const dirZ = dist > 1e-4 ? dz / dist : 0;
+
+      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind);
+      hitCount++;
+      if (killed) defeated.push(animal);
+    }
+
+    this.finalizeDefeatedAnimals(defeated);
+    return hitCount;
+  }
+
+  private updateActiveCharge(dt: number): void {
+    const charge = this.activeCharge;
+    if (!charge) return;
+
+    charge.remaining -= dt;
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+    const animals = this.entities.getAnimals();
+    const defeated: Animal[] = [];
+
+    for (let i = 0; i < animals.length; i++) {
+      const animal = animals[i];
+      if (!animal.alive || charge.hitIds.has(animal.uid)) continue;
+
+      const dx = animal.position.x - px;
+      const dz = animal.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 1.75 + animal.data.collisionRadius) continue;
+
+      charge.hitIds.add(animal.uid);
+      const dirX = dist > 1e-4 ? dx / dist : Math.sin(this.player.facingYaw);
+      const dirZ = dist > 1e-4 ? dz / dist : Math.cos(this.player.facingYaw);
+
+      const killed = this.damageAnimal(animal, charge.damage, dirX, dirZ, charge.knockback, 'skill');
+      this.hitstopRequested = Math.max(this.hitstopRequested, 0.04);
+      if (killed) defeated.push(animal);
+    }
+
+    this.finalizeDefeatedAnimals(defeated);
+
+    if (charge.remaining <= 0) {
+      this.activeCharge = null;
+    }
+  }
+
+  private updateAnimalDots(dt: number): void {
+    const animals = this.entities.getAnimals();
+    const defeated: Animal[] = [];
+
+    for (let i = 0; i < animals.length; i++) {
+      const animal = animals[i];
+      if (!animal.alive) continue;
+
+      const ticks = animal.updateDots(dt);
+      for (let t = 0; t < ticks.length; t++) {
+        const tick = ticks[t];
+        const color = tick.kind === 'poison' ? 0xc084fc : 0xf87171;
+        this.entities.spawnImpactParticles(
+          { x: animal.position.x, y: animal.position.y + 0.8, z: animal.position.z },
+          color,
+          4,
+          3.4,
+        );
+        this.events.emit('combat:damage', {
+          target: 'animal',
+          amount: tick.damage,
+          worldPos: {
+            x: animal.position.x,
+            y: animal.position.y + animal.hpBarWorldHeight + 0.15,
+            z: animal.position.z,
+          },
+          kind: tick.kind,
+        });
+        if (tick.killed) {
+          defeated.push(animal);
+        }
+      }
+    }
+
+    this.finalizeDefeatedAnimals(defeated);
+  }
+
+  private damageAnimal(
+    animal: Animal,
+    baseDamage: number,
+    dirX: number,
+    dirZ: number,
+    knockback: number,
+    defaultKind: DamageKind,
+    dot?: { kind: DotKind; damagePerTick: number; duration: number },
+  ): boolean {
+    const isCrit = Math.random() < this.player.critChance;
+    const damage = isCrit ? Math.round(baseDamage * CRIT_MULTIPLIER) : baseDamage;
+    const killed = animal.takeDamage(damage, dirX, dirZ, knockback);
+
+    if (!killed && dot) {
+      animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
+    }
+
+    this.entities.spawnImpactParticles(
+      {
+        x: animal.position.x,
+        y: animal.position.y + 0.75,
+        z: animal.position.z,
+      },
+      isCrit ? 0xf97316 : animal.data.accentColor,
+      killed ? 14 : isCrit ? 10 : 7,
+      killed ? 6.8 : 4.8,
+    );
+
+    this.events.emit('combat:damage', {
+      target: 'animal',
+      amount: damage,
+      worldPos: {
+        x: animal.position.x,
+        y: animal.position.y + animal.hpBarWorldHeight + 0.2,
+        z: animal.position.z,
+      },
+      kind: isCrit ? 'crit' : defaultKind,
+    });
+
+    return killed;
+  }
+
+  private finalizeDefeatedAnimals(defeated: Animal[]): void {
+    for (let i = 0; i < defeated.length; i++) {
+      const animal = defeated[i];
+      const dropX = animal.position.x;
+      const dropZ = animal.position.z;
+      const dropY = animal.position.y;
+      const data = animal.data;
+
+      this.player.addXp(data.xpReward);
+      this.entities.spawnDnaOrb(data, dropX, dropZ);
+      this.entities.removeAnimal(animal);
+      this.events.emit('combat:animalDefeated', {
+        animal: data,
+        position: { x: dropX, y: dropY, z: dropZ },
+      });
+    }
+  }
+
+  private collectOrb(orb: DnaOrb): void {
+    const animal = orb.animal;
+    const pos = {
+      x: orb.position.x,
+      y: orb.position.y,
+      z: orb.position.z,
+    };
+
+    orb.collected = true;
+    this.entities.spawnImpactParticles(pos, TIER_COLORS[animal.tier], 16, 6.2);
+    this.entities.removeOrb(orb);
+
+    this.activePromptOrb = null;
+    this.events.emit('hud:orbPrompt', { animal: null });
+
+    // MutationSystem listens to DNA_COLLECTED to apply splice, duplicate bonus, or Purge modal
+    this.events.emit('DNA_COLLECTED', {
+      animal,
+      position: pos,
+    });
+  }
+
+  private emitSkillHudState(): void {
+    const slots: SkillSlotHudState[] = this.skillSlots.map((animal, index) => ({
+      index,
+      animal,
+      remainingCooldown: this.skillCooldowns.get(animal.id) ?? 0,
+      totalCooldown: animal.skill.cooldown,
+    }));
+    this.events.emit('skill:cooldowns', { slots });
+  }
+
+  private computeAimYawFromPointer(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+  ): number | null {
+    this.pointerNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.pointerNdc, camera);
+
+    this.aimPlane.constant = -this.player.position.y;
+    const hit = this.raycaster.ray.intersectPlane(this.aimPlane, this.rayHit);
+    if (!hit) return null;
+
+    const dx = this.rayHit.x - this.player.position.x;
+    const dz = this.rayHit.z - this.player.position.z;
+    if (dx * dx + dz * dz < 0.04) return null;
+
+    return Math.atan2(dx, dz);
+  }
+}

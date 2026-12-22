@@ -1,0 +1,21 @@
+{
+  "name": "primal-splice",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Primal Splice — 3D low-poly sandbox adventure (Phase 1)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.3"
+  }
+}

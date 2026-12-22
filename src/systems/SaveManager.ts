@@ -1,0 +1,158 @@
+import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
+import { PLAYABLE_RADIUS } from '../data/biomes';
+import type { EventBus } from '../core/EventBus';
+
+export const SAVE_STORAGE_KEY = 'primal_splice_save_v1';
+const PLAYER_NAME_KEY = 'primal_splice_player_name_v1';
+
+export interface SaveSnapshot {
+  version: 1;
+  playerX: number;
+  playerZ: number;
+  hp: number;
+  maxHp: number;
+  xp: number;
+  activeDNAIds: AnimalId[];
+  survivalTime: number;
+  killsCount: number;
+  apexKills: number;
+  powerScore: number;
+  timestamp: number;
+}
+
+/**
+ * Manages versioned localStorage auto-save snapshots and player profile name
+ * with strict validation so corrupted or outdated entries never break startup.
+ */
+export class SaveManager {
+  constructor(private readonly events: EventBus) {}
+
+  hasValidSave(): boolean {
+    return this.load() !== null;
+  }
+
+  load(): SaveSnapshot | null {
+    try {
+      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return this.validateSnapshot(parsed);
+    } catch {
+      return null;
+    }
+  }
+
+  save(snapshot: SaveSnapshot): boolean {
+    try {
+      const sanitized = this.validateSnapshot(snapshot);
+      if (!sanitized) return false;
+      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(sanitized));
+      this.events.emit('save:saved', { timestamp: sanitized.timestamp });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  clear(): void {
+    try {
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  getPlayerName(): string {
+    try {
+      const saved = window.localStorage.getItem(PLAYER_NAME_KEY)?.trim();
+      return saved && saved.length > 0 ? saved.slice(0, 24) : 'Survivor';
+    } catch {
+      return 'Survivor';
+    }
+  }
+
+  setPlayerName(name: string): string {
+    const cleaned = name.trim().slice(0, 24) || 'Survivor';
+    try {
+      window.localStorage.setItem(PLAYER_NAME_KEY, cleaned);
+    } catch {
+      // Ignore storage errors
+    }
+    return cleaned;
+  }
+
+  private validateSnapshot(data: unknown): SaveSnapshot | null {
+    if (!data || typeof data !== 'object') return null;
+    const obj = data as Record<string, unknown>;
+    if (obj.version !== 1) return null;
+
+    const num = (val: unknown): number | null =>
+      typeof val === 'number' && Number.isFinite(val) ? val : null;
+
+    const playerX = num(obj.playerX);
+    const playerZ = num(obj.playerZ);
+    const hp = num(obj.hp);
+    const maxHp = num(obj.maxHp);
+    const xp = num(obj.xp);
+    const survivalTime = num(obj.survivalTime);
+    const killsCount = num(obj.killsCount);
+    const apexKills = num(obj.apexKills);
+    const powerScore = num(obj.powerScore);
+    const timestamp = num(obj.timestamp);
+
+    if (
+      playerX === null ||
+      playerZ === null ||
+      hp === null ||
+      maxHp === null ||
+      xp === null ||
+      survivalTime === null ||
+      killsCount === null ||
+      apexKills === null ||
+      powerScore === null ||
+      timestamp === null
+    ) {
+      return null;
+    }
+
+    // Dead runs must not be resumable
+    if (hp <= 0 || maxHp <= 0) return null;
+
+    // Clamp saved coordinates safely inside the island
+    const dist = Math.hypot(playerX, playerZ);
+    let safeX = playerX;
+    let safeZ = playerZ;
+    if (dist > PLAYABLE_RADIUS - 2) {
+      safeX = (playerX / dist) * (PLAYABLE_RADIUS - 2);
+      safeZ = (playerZ / dist) * (PLAYABLE_RADIUS - 2);
+    }
+
+    if (!Array.isArray(obj.activeDNAIds)) return null;
+    const uniqueIds: AnimalId[] = [];
+    for (const id of obj.activeDNAIds) {
+      if (
+        typeof id === 'string' &&
+        id in ANIMAL_BY_ID &&
+        !uniqueIds.includes(id as AnimalId) &&
+        uniqueIds.length < 5
+      ) {
+        uniqueIds.push(id as AnimalId);
+      }
+    }
+
+    return {
+      version: 1,
+      playerX: safeX,
+      playerZ: safeZ,
+      hp: Math.min(hp, maxHp),
+      maxHp,
+      xp: Math.max(0, Math.round(xp)),
+      activeDNAIds: uniqueIds,
+      survivalTime: Math.max(0, survivalTime),
+      killsCount: Math.max(0, Math.floor(killsCount)),
+      apexKills: Math.max(0, Math.floor(apexKills)),
+      powerScore: Math.max(0, Math.round(powerScore)),
+      timestamp,
+    };
+  }
+}

@@ -1,0 +1,153 @@
+import type { AnimalData, SynergyDef } from '../data/animals';
+import type { BiomeConfig } from '../data/biomes';
+
+export interface WorldPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
+
+export interface ComputedPlayerStats {
+  readonly maxHp: number;
+  readonly attack: number;
+  readonly speed: number;
+  readonly armor: number;
+  readonly critChance: number;
+  readonly dotDurationMult: number;
+}
+
+export interface SkillSlotHudState {
+  readonly index: number;
+  readonly animal: AnimalData;
+  readonly remainingCooldown: number;
+  readonly totalCooldown: number;
+}
+
+export interface GameEventMap {
+  'biome:changed': {
+    biome: BiomeConfig;
+    previousBiome: BiomeConfig | null;
+  };
+  'player:healthChanged': {
+    current: number;
+    max: number;
+  };
+  'player:xpChanged': {
+    xp: number;
+    delta: number;
+  };
+  'player:dnaChanged': {
+    filledCount: number;
+    maxSlots: number;
+    slots: readonly (AnimalData | null)[];
+  };
+  'player:died': Record<string, never>;
+  'player:respawned': Record<string, never>;
+  'camera:scaleChanged': {
+    scaleFactor: number;
+  };
+  'combat:swing': Record<string, never>;
+  'combat:animalDefeated': {
+    animal: AnimalData;
+    position: WorldPoint;
+  };
+  'combat:damage': {
+    target: 'player' | 'animal';
+    amount: number;
+    worldPos: WorldPoint;
+    kind?: DamageKind;
+  };
+  'skill:used': {
+    animal: AnimalData;
+  };
+  'hud:orbPrompt': {
+    animal: AnimalData | null;
+  };
+  'hud:toast': {
+    message: string;
+    accentColor?: string;
+  };
+  'mutation:spliced': {
+    animal: AnimalData;
+    synergyCount: number;
+    isPurge: boolean;
+  };
+  'mutation:duplicate': {
+    animal: AnimalData;
+  };
+  'mutation:changed': {
+    activeDNA: readonly AnimalData[];
+    stats: ComputedPlayerStats;
+    activeSynergies: readonly SynergyDef[];
+    powerScore: number;
+    visualScale: number;
+    cameraScale: number;
+    skillSlots: readonly AnimalData[];
+  };
+  'mutation:purgeRequired': {
+    incoming: AnimalData;
+    activeDNA: readonly AnimalData[];
+    currentPowerScore: number;
+    previewReplace: (replaceIndex: number) => {
+      newPowerScore: number;
+      powerDelta: number;
+      synergies: readonly SynergyDef[];
+    };
+  };
+  'mutation:modalClosed': Record<string, never>;
+  'skill:cooldowns': {
+    slots: readonly SkillSlotHudState[];
+  };
+  'engine:timeScaleChanged': {
+    timeScale: number;
+  };
+  'save:saved': {
+    timestamp: number;
+  };
+  'audio:muteChanged': {
+    muted: boolean;
+  };
+  DNA_COLLECTED: {
+    animal: AnimalData;
+    position: WorldPoint;
+  };
+}
+
+type EventHandler<T> = (payload: T) => void;
+
+export class EventBus<Events extends object = GameEventMap> {
+  private readonly listeners = new Map<keyof Events, Set<EventHandler<never>>>();
+
+  on<K extends keyof Events>(event: K, handler: EventHandler<Events[K]>): () => void {
+    let bucket = this.listeners.get(event);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(event, bucket);
+    }
+    bucket.add(handler as EventHandler<never>);
+    return () => this.off(event, handler);
+  }
+
+  off<K extends keyof Events>(event: K, handler: EventHandler<Events[K]>): void {
+    const bucket = this.listeners.get(event);
+    if (!bucket) return;
+    bucket.delete(handler as EventHandler<never>);
+    if (bucket.size === 0) {
+      this.listeners.delete(event);
+    }
+  }
+
+  emit<K extends keyof Events>(event: K, payload: Events[K]): void {
+    const bucket = this.listeners.get(event);
+    if (!bucket) return;
+    for (const handler of bucket) {
+      (handler as EventHandler<Events[K]>)(payload);
+    }
+  }
+
+  clear(): void {
+    this.listeners.clear();
+  }
+}
