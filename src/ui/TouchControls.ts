@@ -2,6 +2,52 @@ import { hexToCss, TIER_COLORS } from '../data/animals';
 import type { SkillSlotHudState } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
 
+const ROTATE_PHONE_SVG = `<svg class="rotate-phone-svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="18" y="8" width="28" height="48" rx="5"/><line x1="29" y1="49" x2="35" y2="49"/><path d="M51 22a18 18 0 0 1 3 18" stroke-dasharray="3 3"/><polyline points="50 38 54 41 58 37"/></svg>`;
+
+/**
+ * Safely attempts Fullscreen + Landscape orientation lock on touch devices.
+ * Fully guarded inside try/catch so iOS Safari and unsupported browsers never throw console errors.
+ */
+export async function tryLockLandscape(): Promise<void> {
+  try {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!document.fullscreenElement) {
+      if (typeof docEl.requestFullscreen === 'function') {
+        await Promise.resolve(docEl.requestFullscreen()).catch(() => {});
+      } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+        await Promise.resolve(docEl.webkitRequestFullscreen()).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore unsupported fullscreen environments
+  }
+
+  try {
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+    };
+    if (orientation && typeof orientation.lock === 'function') {
+      await Promise.resolve(orientation.lock('landscape')).catch(() => {});
+    }
+  } catch {
+    // Ignore iOS Safari / desktop browsers without orientation lock API
+  }
+}
+
+export async function toggleFullscreenLandscape(): Promise<void> {
+  try {
+    if (document.fullscreenElement) {
+      await Promise.resolve(document.exitFullscreen()).catch(() => {});
+      return;
+    }
+  } catch {
+    // Ignore exit errors
+  }
+  await tryLockLandscape();
+}
+
 interface TouchSkillBtnRefs {
   btn: HTMLButtonElement;
   labelEl: HTMLElement;
@@ -28,9 +74,14 @@ export class TouchControls {
   private readonly attackBtnEl: HTMLButtonElement;
   private readonly absorbBtnEl: HTMLButtonElement;
   private readonly skillBtns: TouchSkillBtnRefs[] = [];
+  private readonly rotateOverlayEl: HTMLElement;
+  private readonly keepPortraitBtnEl: HTMLButtonElement;
 
   private isTouchEnabled = false;
   private gameplayVisible = true;
+  private allowPortraitFallback = false;
+  private rotateOverlayActive = false;
+  private orientationPauseHandler: ((paused: boolean) => void) | null = null;
 
   // Separate touch/pointer trackers so joystick and right-side camera drag never clash
   private joystickTouchId: number | null = null;
@@ -62,6 +113,8 @@ export class TouchControls {
   private readonly onAttackDownBound: (e: PointerEvent) => void;
   private readonly onAbsorbDownBound: (e: PointerEvent) => void;
   private readonly onFirstTouchBound: () => void;
+  private readonly onOrientationEvalBound: () => void;
+  private readonly onKeepPortraitClickBound: () => void;
 
   constructor(
     private readonly container: HTMLElement,
@@ -135,6 +188,26 @@ export class TouchControls {
     this.actionsEl.append(this.skillsWrapEl, this.primaryRowEl);
     this.container.append(this.cameraPadEl, this.zoneEl, this.actionsEl);
 
+    // Portrait Rotate Overlay (shown only on coarse-pointer mobile devices held in portrait)
+    this.rotateOverlayEl = document.createElement('div');
+    this.rotateOverlayEl.className = 'rotate-overlay';
+
+    const rotateCard = document.createElement('div');
+    rotateCard.className = 'hud-panel rotate-card';
+    rotateCard.innerHTML = `
+      ${ROTATE_PHONE_SVG}
+      <h2 class="rotate-title">Putar HP ke Mode Landscape</h2>
+      <p class="rotate-subtitle">Untuk pandangan TPS terbaik dan kontrol nyaman seperti di laptop.</p>
+    `;
+
+    this.keepPortraitBtnEl = document.createElement('button');
+    this.keepPortraitBtnEl.type = 'button';
+    this.keepPortraitBtnEl.className = 'rotate-fallback-btn';
+    this.keepPortraitBtnEl.textContent = 'Tetap di Portrait';
+    rotateCard.appendChild(this.keepPortraitBtnEl);
+    this.rotateOverlayEl.appendChild(rotateCard);
+    document.body.appendChild(this.rotateOverlayEl);
+
     // Bind handlers
     this.onJoyTouchStartBound = this.handleJoyTouchStart.bind(this);
     this.onJoyTouchMoveBound = this.handleJoyTouchMove.bind(this);
@@ -153,6 +226,14 @@ export class TouchControls {
     this.onAttackDownBound = this.handleAttackDown.bind(this);
     this.onAbsorbDownBound = this.handleAbsorbDown.bind(this);
     this.onFirstTouchBound = this.show.bind(this);
+    this.onOrientationEvalBound = this.evaluateOrientationOverlay.bind(this);
+    this.onKeepPortraitClickBound = () => {
+      this.allowPortraitFallback = true;
+      this.evaluateOrientationOverlay();
+    };
+    this.keepPortraitBtnEl.addEventListener('click', this.onKeepPortraitClickBound);
+    window.addEventListener('resize', this.onOrientationEvalBound);
+    window.addEventListener('orientationchange', this.onOrientationEvalBound);
 
     // Native Touch Events for strict touch.identifier multi-touch isolation
     this.zoneEl.addEventListener('touchstart', this.onJoyTouchStartBound, { passive: false });
@@ -183,6 +264,46 @@ export class TouchControls {
       this.show();
     } else {
       window.addEventListener('touchstart', this.onFirstTouchBound, { once: true, passive: true });
+    }
+    this.evaluateOrientationOverlay();
+  }
+
+  isTouchDevice(): boolean {
+    return this.isTouchEnabled || this.detectTouchDevice();
+  }
+
+  onOrientationPauseChange(handler: (paused: boolean) => void): void {
+    this.orientationPauseHandler = handler;
+    if (this.rotateOverlayActive) {
+      handler(true);
+    }
+  }
+
+  isRotateOverlayActive(): boolean {
+    return this.rotateOverlayActive;
+  }
+
+  evaluateOrientationOverlay(): void {
+    const isCoarseTouch =
+      this.isTouchEnabled ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0;
+    const isPortrait = window.innerHeight > window.innerWidth;
+
+    // Reset portrait fallback once user physically rotates back to landscape
+    if (!isPortrait) {
+      this.allowPortraitFallback = false;
+    }
+
+    const shouldShow = isCoarseTouch && isPortrait && !this.allowPortraitFallback;
+    if (shouldShow !== this.rotateOverlayActive) {
+      this.rotateOverlayActive = shouldShow;
+      this.rotateOverlayEl.classList.toggle('is-visible', shouldShow);
+      if (shouldShow) {
+        this.resetStick();
+        this.resetCameraDrag();
+      }
+      this.orientationPauseHandler?.(shouldShow);
     }
   }
 
@@ -268,8 +389,12 @@ export class TouchControls {
       ref.btn.removeEventListener('pointerdown', ref.handler);
     }
     window.removeEventListener('touchstart', this.onFirstTouchBound);
+    window.removeEventListener('resize', this.onOrientationEvalBound);
+    window.removeEventListener('orientationchange', this.onOrientationEvalBound);
+    this.keepPortraitBtnEl.removeEventListener('click', this.onKeepPortraitClickBound);
     this.resetStick();
     this.resetCameraDrag();
+    this.rotateOverlayEl.remove();
     this.cameraPadEl.remove();
     this.zoneEl.remove();
     this.actionsEl.remove();

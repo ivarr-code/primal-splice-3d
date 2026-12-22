@@ -1,0 +1,10 @@
+{
+  "name": "Primal Splice",
+  "short_name": "Primal Splice",
+  "description": "3D Low-Poly Chimera Sandbox Adventure",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b141f",
+  "theme_color": "#7ec8e3"
+}

@@ -12,6 +12,8 @@ body,
 #app {
   width: 100%;
   height: 100%;
+  width: 100dvw;
+  height: 100dvh;
   overflow: hidden;
   background-color: #7ec8e3;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -30,6 +32,8 @@ body,
   display: block;
   width: 100%;
   height: 100%;
+  width: 100dvw;
+  height: 100dvh;
   touch-action: none;
 }
 
@@ -592,33 +596,64 @@ body,
   font-size: 18px;
 }
 
-/* Contextual Biome Boss HP Bar */
-.hud-boss-bar {
+/* Unified Bottom-Center Action-RPG Stack (Orb Prompt -> 5 DNA Slots -> Boss HP Bar) */
+.hud-bottom-center {
   position: fixed;
-  top: max(14px, env(safe-area-inset-top));
   left: 50%;
-  transform: translate(-50%, -12px);
-  width: min(360px, calc(100vw - 540px));
-  min-width: 240px;
-  padding: 8px 12px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  border-color: rgba(249, 115, 22, 0.65);
-  background: rgba(16, 14, 24, 0.78);
-  opacity: 0;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
-  transition: opacity 0.22s ease, transform 0.22s ease;
   z-index: 14;
+  max-width: calc(100dvw - 24px);
+}
+
+.hud-dna-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 12px;
+}
+
+.hud-dna-count {
+  min-width: 26px;
+}
+
+/* Action-RPG Bottom-Center Boss HP Bar with Trailing Damage Bar */
+.hud-boss-bar {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  width: min(500px, 48vw);
+  padding: 8px 13px;
+  border-color: rgba(249, 115, 22, 0.72);
+  background: rgba(14, 12, 22, 0.84);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
 }
 
 .hud-boss-bar.is-visible {
-  opacity: 1;
-  transform: translate(-50%, 0);
+  display: flex;
+  animation: bossBarIn 0.22s ease both;
+}
+
+@keyframes bossBarIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .hud-boss-bar.is-purple {
-  border-color: rgba(192, 38, 211, 0.72);
+  border-color: rgba(192, 38, 211, 0.78);
 }
 
 .boss-bar-head {
@@ -656,18 +691,29 @@ body,
   font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: rgba(248, 250, 252, 0.88);
+  color: rgba(248, 250, 252, 0.9);
 }
 
 .boss-hp-track {
+  position: relative;
   width: 100%;
-  height: 11px;
+  height: 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
 
+.boss-hp-trail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(254, 240, 138, 0.72);
+  transition: width 0.55s ease 0.14s;
+}
+
 .boss-hp-fill {
+  position: relative;
   height: 100%;
   width: 100%;
   border-radius: 999px;
@@ -753,28 +799,21 @@ body,
   text-overflow: ellipsis;
 }
 
-/* Contextual DNA Orb Prompt */
+/* Contextual DNA Orb Prompt (stacked cleanly at top of .hud-bottom-center) */
 .hud-orb-prompt {
-  position: fixed;
-  left: 50%;
-  bottom: max(54px, calc(env(safe-area-inset-bottom) + 46px));
-  transform: translate(-50%, 10px);
-  display: inline-flex;
+  display: none;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 7px 14px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 0.16s ease, transform 0.16s ease;
   white-space: nowrap;
 }
 
 .hud-orb-prompt.is-visible {
-  opacity: 1;
-  transform: translate(-50%, 0);
+  display: inline-flex;
 }
 
 .orb-key-cap {
@@ -2448,7 +2487,87 @@ body,
   color: rgba(148, 163, 184, 0.85);
 }
 
-/* Responsive tweaks for mobile portrait (e.g. 390x844) & landscape */
+/* Mobile Portrait Rotate Overlay */
+.rotate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  background: rgba(7, 13, 22, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+
+.rotate-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rotate-card {
+  width: min(330px, 100%);
+  padding: 26px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  background: rgba(14, 24, 36, 0.94);
+  border-color: rgba(94, 234, 212, 0.45);
+}
+
+.rotate-phone-svg {
+  width: 68px;
+  height: 68px;
+  color: #5eead4;
+  animation: rotatePhoneHint 2.2s ease-in-out infinite;
+}
+
+@keyframes rotatePhoneHint {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  55%,
+  75% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.rotate-title {
+  font-size: 19px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.rotate-subtitle {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: rgba(226, 232, 240, 0.8);
+}
+
+.rotate-fallback-btn {
+  margin-top: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(203, 213, 225, 0.85);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* Responsive tweaks for mobile portrait fallback (e.g. 390x844) */
 @media (max-width: 768px) {
   .hud-gameplay-layer {
     padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
@@ -2462,20 +2581,20 @@ body,
   }
 
   .hud-left-col {
-    max-width: calc(100vw - 146px);
+    max-width: calc(100dvw - 156px);
     gap: 5px;
   }
 
   .hud-status {
-    min-width: 174px;
+    min-width: 158px;
     width: 100%;
-    max-width: 222px;
+    max-width: 210px;
     padding: 7px 9px;
-    gap: 6px;
+    gap: 5px;
   }
 
   .hud-value {
-    min-width: 30px;
+    min-width: 28px;
     font-size: 10.5px;
   }
 
@@ -2484,20 +2603,23 @@ body,
   }
 
   .dna-slot {
-    width: 20px;
-    height: 20px;
+    width: 21px;
+    height: 21px;
+  }
+
+  .hud-dna-dock {
+    padding: 5px 8px;
+    gap: 5px;
   }
 
   .hud-boss-bar {
-    top: max(164px, calc(env(safe-area-inset-top) + 154px));
-    width: min(330px, calc(100vw - 24px));
-    min-width: 0;
+    width: min(290px, calc(100dvw - 28px));
     padding: 6px 10px;
   }
 
   .hud-toast {
-    top: max(220px, calc(env(safe-area-inset-top) + 210px));
-    max-width: calc(100vw - 24px);
+    top: max(140px, calc(env(safe-area-inset-top) + 130px));
+    max-width: calc(100dvw - 24px);
     white-space: normal;
     text-align: center;
     font-size: 11px;
@@ -2505,7 +2627,7 @@ body,
   }
 
   .hud-unlock-toast {
-    top: max(168px, calc(env(safe-area-inset-top) + 158px));
+    top: max(180px, calc(env(safe-area-inset-top) + 170px));
     padding: 7px 11px;
   }
 
@@ -2543,22 +2665,22 @@ body,
 
   .hud-right-col {
     flex-shrink: 0;
-    gap: 6px;
+    gap: 5px;
   }
 
   .hud-util-bar {
-    gap: 4px;
+    gap: 3px;
   }
 
   .hud-timer {
-    padding: 5px 7px;
-    font-size: 11px;
+    padding: 4px 6px;
+    font-size: 10.5px;
   }
 
   .hud-icon-btn {
-    width: 29px;
-    height: 29px;
-    padding: 5px;
+    width: 27px;
+    height: 27px;
+    padding: 4px;
   }
 
   .hud-fps {
@@ -2566,8 +2688,8 @@ body,
   }
 
   .hud-minimap-wrap {
-    width: 86px;
-    height: 86px;
+    width: 82px;
+    height: 82px;
   }
 
   .hud-hint,
@@ -2610,11 +2732,81 @@ body,
   }
 }
 
-@media (max-height: 460px) and (orientation: landscape) {
+/* Portrait touch fallback: lift joystick & action buttons above bottom-center DNA/Boss dock */
+@media (max-width: 640px) and (orientation: portrait) {
+  .joystick-zone {
+    width: 112px;
+    height: 112px;
+    left: max(12px, env(safe-area-inset-left));
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+
+  .joystick-base {
+    width: 96px;
+    height: 96px;
+  }
+
+  .touch-actions {
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .touch-btn--attack {
+    width: 68px;
+    height: 68px;
+  }
+
+  .touch-btn--absorb {
+    width: 54px;
+    height: 54px;
+  }
+
+  .hud-bottom-center {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Primary Mobile Landscape Layout (e.g. 844x390 — Desktop-like ergonomics with zero overlap) */
+@media (max-height: 520px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) {
+  .hud-gameplay-layer {
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+
+  .hud-left-col {
+    max-width: min(260px, 34dvw);
+    gap: 4px;
+  }
+
   .hud-status {
-    min-width: 168px;
-    padding: 6px 8px;
+    min-width: 180px;
+    padding: 6px 9px;
     gap: 5px;
+  }
+
+  .hud-biome {
+    padding: 3px 9px;
+    font-size: 10.5px;
+  }
+
+  .hud-time-pill {
+    padding: 3px 8px;
+    font-size: 10px;
+  }
+
+  .hud-util-bar {
+    gap: 4px;
+  }
+
+  .hud-icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 5px;
+  }
+
+  .hud-fps {
+    display: none;
   }
 
   .hud-minimap-wrap {
@@ -2622,32 +2814,117 @@ body,
     height: 78px;
   }
 
+  .hud-bottom-center {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    gap: 5px;
+  }
+
+  .hud-dna-dock {
+    padding: 4px 8px;
+    gap: 5px;
+  }
+
+  .dna-slot {
+    width: 22px;
+    height: 21px;
+  }
+
+  .hud-boss-bar {
+    width: min(300px, 40vw);
+    padding: 5px 10px;
+    gap: 4px;
+  }
+
+  .boss-name {
+    font-size: 11.5px;
+  }
+
+  .boss-hp-track {
+    height: 8px;
+  }
+
   .joystick-zone {
-    width: 112px;
-    height: 112px;
+    width: 108px;
+    height: 108px;
     left: max(14px, env(safe-area-inset-left));
-    bottom: max(12px, env(safe-area-inset-bottom));
+    bottom: max(10px, env(safe-area-inset-bottom));
   }
 
   .joystick-base {
-    width: 94px;
-    height: 94px;
+    width: 92px;
+    height: 92px;
+  }
+
+  .touch-actions {
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    gap: 7px;
   }
 
   .touch-btn--attack {
     width: 66px;
     height: 66px;
+    font-size: 12px;
   }
 
   .touch-btn--absorb {
     width: 52px;
     height: 52px;
+    font-size: 11px;
   }
 
   .touch-btn--skill {
     width: 44px;
     height: 44px;
     font-size: 9px;
+  }
+
+  /* Compact scrollable modals for short mobile landscape screens (~375-430px height) */
+  .start-card,
+  .purge-modal,
+  .codex-modal,
+  .settings-modal,
+  .rank-modal,
+  .gameover-card {
+    max-height: 86dvh;
+    padding: 12px 16px;
+    gap: 8px;
+  }
+
+  .start-title {
+    font-size: 22px;
+  }
+
+  .start-title-wrap {
+    gap: 3px;
+  }
+
+  .start-tagline {
+    font-size: 10.5px;
+    line-height: 1.3;
+  }
+
+  .start-name-input {
+    padding: 7px 10px;
+    font-size: 13px;
+  }
+
+  .start-actions {
+    gap: 6px;
+  }
+
+  .menu-btn {
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+
+  .codex-species-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .hud-hint,
+  .hud-skill-bar {
+    display: none !important;
   }
 }
 

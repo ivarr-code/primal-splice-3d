@@ -26,6 +26,8 @@ const BIOMASS_SVG = `<svg class="hud-icon hud-icon--xp" viewBox="0 0 24 24" fill
 const SOUND_ON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
 const SOUND_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
 const TROPHY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+const CODEX_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`;
+const FULLSCREEN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
 const GEAR_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`;
 
 const PHASE_DISPLAY: Readonly<Record<DayPhase, { icon: string; label: string }>> = {
@@ -90,8 +92,10 @@ export class HudOverlay {
 
   private readonly timerEl: HTMLElement;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly codexBtnEl: HTMLButtonElement;
   private readonly settingsBtnEl: HTMLButtonElement;
   private readonly pauseBtnEl: HTMLButtonElement;
+  private readonly fullscreenBtnEl: HTMLButtonElement;
   private readonly fpsEl: HTMLElement;
   private readonly savedPillEl: HTMLElement;
   private readonly minimapCanvas: HTMLCanvasElement;
@@ -103,6 +107,7 @@ export class HudOverlay {
   private readonly bossBarEl: HTMLElement;
   private readonly bossNameEl: HTMLElement;
   private readonly bossHpTextEl: HTMLElement;
+  private readonly bossHpTrailEl: HTMLElement;
   private readonly bossHpFillEl: HTMLElement;
   private readonly orbPromptEl: HTMLElement;
   private readonly orbPromptKeyEl: HTMLElement;
@@ -119,8 +124,10 @@ export class HudOverlay {
   private toastTimeoutId: number | null = null;
   private savedTimeoutId: number | null = null;
   private toggleMuteHandler: (() => void) | null = null;
+  private openCodexHandler: (() => void) | null = null;
   private openSettingsHandler: (() => void) | null = null;
   private openLeaderboardHandler: (() => void) | null = null;
+  private toggleFullscreenHandler: (() => void) | null = null;
 
   private fpsAccumTime = 0;
   private fpsFrames = 0;
@@ -128,8 +135,10 @@ export class HudOverlay {
   private lastTimerSeconds = -1;
 
   private readonly onMuteClickBound: () => void;
+  private readonly onCodexClickBound: () => void;
   private readonly onSettingsClickBound: () => void;
   private readonly onPauseClickBound: () => void;
+  private readonly onFullscreenClickBound: () => void;
 
   constructor(
     container: HTMLElement,
@@ -172,25 +181,6 @@ export class HudOverlay {
     this.hpTextEl.textContent = '100/100';
     hpRow.append(hpTrack, this.hpTextEl);
 
-    const dnaRow = document.createElement('div');
-    dnaRow.className = 'hud-row';
-    dnaRow.innerHTML = DNA_SVG;
-
-    const slotsWrap = document.createElement('div');
-    slotsWrap.className = 'dna-slots';
-    for (let i = 0; i < 5; i++) {
-      const slot = document.createElement('div');
-      slot.className = 'dna-slot';
-      slot.title = `Slot DNA ${i + 1}: Kosong`;
-      this.dnaSlotEls.push(slot);
-      slotsWrap.appendChild(slot);
-    }
-
-    this.dnaCountEl = document.createElement('span');
-    this.dnaCountEl.className = 'hud-value';
-    this.dnaCountEl.textContent = '0/5';
-    dnaRow.append(slotsWrap, this.dnaCountEl);
-
     const xpRow = document.createElement('div');
     xpRow.className = 'hud-row hud-row--xp';
     xpRow.innerHTML = BIOMASS_SVG;
@@ -204,7 +194,7 @@ export class HudOverlay {
     this.powerValueEl.textContent = 'PWR 0';
 
     xpRow.append(this.xpValueEl, this.powerValueEl);
-    statusPanel.append(hpRow, dnaRow, xpRow);
+    statusPanel.append(hpRow, xpRow);
 
     // Zone + Mini Time Indicator row stacked directly under Status Card (zero mobile overlap)
     const zoneTimeRow = document.createElement('div');
@@ -249,6 +239,12 @@ export class HudOverlay {
     this.muteBtnEl.className = 'hud-panel hud-icon-btn';
     this.muteBtnEl.title = 'Mute / Unmute Audio';
 
+    this.codexBtnEl = document.createElement('button');
+    this.codexBtnEl.type = 'button';
+    this.codexBtnEl.className = 'hud-panel hud-icon-btn';
+    this.codexBtnEl.title = 'DNA Codex & Pencapaian';
+    this.codexBtnEl.innerHTML = CODEX_SVG;
+
     this.settingsBtnEl = document.createElement('button');
     this.settingsBtnEl.type = 'button';
     this.settingsBtnEl.className = 'hud-panel hud-icon-btn';
@@ -261,11 +257,25 @@ export class HudOverlay {
     this.pauseBtnEl.title = 'Jeda & Papan Peringkat (P)';
     this.pauseBtnEl.innerHTML = TROPHY_SVG;
 
+    this.fullscreenBtnEl = document.createElement('button');
+    this.fullscreenBtnEl.type = 'button';
+    this.fullscreenBtnEl.className = 'hud-panel hud-icon-btn';
+    this.fullscreenBtnEl.title = 'Layar Penuh & Mode Landscape';
+    this.fullscreenBtnEl.innerHTML = FULLSCREEN_SVG;
+
     this.fpsEl = document.createElement('div');
     this.fpsEl.className = 'hud-panel hud-fps';
     this.fpsEl.textContent = '-- FPS';
 
-    utilBar.append(this.timerEl, this.muteBtnEl, this.settingsBtnEl, this.pauseBtnEl, this.fpsEl);
+    utilBar.append(
+      this.timerEl,
+      this.muteBtnEl,
+      this.codexBtnEl,
+      this.settingsBtnEl,
+      this.pauseBtnEl,
+      this.fullscreenBtnEl,
+      this.fpsEl,
+    );
 
     const minimapWrap = document.createElement('div');
     minimapWrap.className = 'hud-panel hud-minimap-wrap';
@@ -284,7 +294,51 @@ export class HudOverlay {
     rightCol.append(utilBar, minimapWrap, this.savedPillEl);
     topBar.append(leftCol, rightCol);
 
-    // Contextual Boss HP Bar (visible within 28 units of Alpha Grizzly or Emperor Scorpion)
+    // Toast notification
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'hud-panel hud-toast';
+
+    // Slim queued Codex / Achievement unlock banner
+    this.unlockToastEl = document.createElement('div');
+    this.unlockToastEl.className = 'hud-panel hud-unlock-toast';
+
+    // Unified Bottom-Center Action-RPG Stack (zero overlap between Orb Prompt, 5 DNA Slots & Boss HP Bar)
+    const bottomCenterStack = document.createElement('div');
+    bottomCenterStack.className = 'hud-bottom-center';
+
+    // Contextual DNA Orb absorb prompt
+    this.orbPromptEl = document.createElement('div');
+    this.orbPromptEl.className = 'hud-panel hud-orb-prompt';
+
+    this.orbPromptKeyEl = document.createElement('span');
+    this.orbPromptKeyEl.className = 'orb-key-cap';
+    this.orbPromptKeyEl.textContent = 'F';
+
+    this.orbPromptTextEl = document.createElement('span');
+    this.orbPromptTextEl.className = 'orb-prompt-text';
+    this.orbPromptEl.append(this.orbPromptKeyEl, this.orbPromptTextEl);
+
+    // 5 DNA Slots compact dock pill (above Boss HP Bar)
+    const dnaDock = document.createElement('div');
+    dnaDock.className = 'hud-panel hud-dna-dock';
+    dnaDock.innerHTML = DNA_SVG;
+
+    const slotsWrap = document.createElement('div');
+    slotsWrap.className = 'dna-slots';
+    for (let i = 0; i < 5; i++) {
+      const slot = document.createElement('div');
+      slot.className = 'dna-slot';
+      slot.title = `Slot DNA ${i + 1}: Kosong`;
+      this.dnaSlotEls.push(slot);
+      slotsWrap.appendChild(slot);
+    }
+
+    this.dnaCountEl = document.createElement('span');
+    this.dnaCountEl.className = 'hud-value hud-dna-count';
+    this.dnaCountEl.textContent = '0/5';
+    dnaDock.append(slotsWrap, this.dnaCountEl);
+
+    // Action-RPG Bottom-Center Boss HP Bar with smooth trailing damage fill
     this.bossBarEl = document.createElement('div');
     this.bossBarEl.className = 'hud-panel hud-boss-bar';
 
@@ -305,33 +359,17 @@ export class HudOverlay {
 
     const bossTrack = document.createElement('div');
     bossTrack.className = 'boss-hp-track';
+    this.bossHpTrailEl = document.createElement('div');
+    this.bossHpTrailEl.className = 'boss-hp-trail';
     this.bossHpFillEl = document.createElement('div');
     this.bossHpFillEl.className = 'boss-hp-fill';
-    bossTrack.appendChild(this.bossHpFillEl);
+    bossTrack.append(this.bossHpTrailEl, this.bossHpFillEl);
 
     this.bossBarEl.append(bossHeader, bossTrack);
 
-    // Toast notification
-    this.toastEl = document.createElement('div');
-    this.toastEl.className = 'hud-panel hud-toast';
+    bottomCenterStack.append(this.orbPromptEl, dnaDock, this.bossBarEl);
 
-    // Slim queued Codex / Achievement unlock banner
-    this.unlockToastEl = document.createElement('div');
-    this.unlockToastEl.className = 'hud-panel hud-unlock-toast';
-
-    // Lower-center contextual DNA Orb absorb prompt
-    this.orbPromptEl = document.createElement('div');
-    this.orbPromptEl.className = 'hud-panel hud-orb-prompt';
-
-    this.orbPromptKeyEl = document.createElement('span');
-    this.orbPromptKeyEl.className = 'orb-key-cap';
-    this.orbPromptKeyEl.textContent = 'F';
-
-    this.orbPromptTextEl = document.createElement('span');
-    this.orbPromptTextEl.className = 'orb-prompt-text';
-    this.orbPromptEl.append(this.orbPromptKeyEl, this.orbPromptTextEl);
-
-    // Bottom: Desktop 3-skill bar + minimal controls hint
+    // Bottom corner bar: Desktop 3-skill bar (bottom-left) + minimal controls hint (bottom-right)
     const bottomBar = document.createElement('div');
     bottomBar.className = 'hud-bottom';
 
@@ -377,20 +415,23 @@ export class HudOverlay {
     this.gameplayLayerEl.append(
       this.floatingLayerEl,
       topBar,
-      this.bossBarEl,
       this.toastEl,
       this.unlockToastEl,
-      this.orbPromptEl,
+      bottomCenterStack,
       bottomBar,
     );
     this.rootEl.appendChild(this.gameplayLayerEl);
 
     this.onMuteClickBound = () => this.toggleMuteHandler?.();
+    this.onCodexClickBound = () => this.openCodexHandler?.();
     this.onSettingsClickBound = () => this.openSettingsHandler?.();
     this.onPauseClickBound = () => this.openLeaderboardHandler?.();
+    this.onFullscreenClickBound = () => this.toggleFullscreenHandler?.();
     this.muteBtnEl.addEventListener('click', this.onMuteClickBound);
+    this.codexBtnEl.addEventListener('click', this.onCodexClickBound);
     this.settingsBtnEl.addEventListener('click', this.onSettingsClickBound);
     this.pauseBtnEl.addEventListener('click', this.onPauseClickBound);
+    this.fullscreenBtnEl.addEventListener('click', this.onFullscreenClickBound);
 
     this.setBiome(initialBiome);
     this.setDayPhase('day');
@@ -425,12 +466,20 @@ export class HudOverlay {
     this.toggleMuteHandler = handler;
   }
 
+  onOpenCodex(handler: () => void): void {
+    this.openCodexHandler = handler;
+  }
+
   onOpenSettings(handler: () => void): void {
     this.openSettingsHandler = handler;
   }
 
   onOpenLeaderboard(handler: () => void): void {
     this.openLeaderboardHandler = handler;
+  }
+
+  onToggleFullscreen(handler: () => void): void {
+    this.toggleFullscreenHandler = handler;
   }
 
   setDayPhase(phase: DayPhase): void {
@@ -526,7 +575,7 @@ export class HudOverlay {
     this.dnaCountEl.textContent = `${filled}/${this.dnaSlotEls.length}`;
   }
 
-  /** Shows or updates the contextual Biome Boss HP Bar when player is within 28 units. */
+  /** Shows or updates the contextual Bottom-Center Boss HP Bar with smooth trailing damage bar. */
   updateBossBar(boss: Animal | null): void {
     if (!boss || !boss.alive) {
       this.bossBarEl.classList.remove('is-visible');
@@ -534,11 +583,13 @@ export class HudOverlay {
     }
 
     const pct = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
+    const widthStr = `${pct.toFixed(1)}%`;
     const isEmperor = boss.data.id === 'boss_emperor_scorpion';
     this.bossBarEl.classList.toggle('is-purple', isEmperor);
     this.bossNameEl.textContent = boss.data.name;
     this.bossHpTextEl.textContent = `${Math.ceil(boss.hp)} / ${boss.maxHp}`;
-    this.bossHpFillEl.style.width = `${pct.toFixed(1)}%`;
+    this.bossHpFillEl.style.width = widthStr;
+    this.bossHpTrailEl.style.width = widthStr;
     this.bossBarEl.classList.add('is-visible');
   }
 
@@ -841,8 +892,10 @@ export class HudOverlay {
       this.savedTimeoutId = null;
     }
     this.muteBtnEl.removeEventListener('click', this.onMuteClickBound);
+    this.codexBtnEl.removeEventListener('click', this.onCodexClickBound);
     this.settingsBtnEl.removeEventListener('click', this.onSettingsClickBound);
     this.pauseBtnEl.removeEventListener('click', this.onPauseClickBound);
+    this.fullscreenBtnEl.removeEventListener('click', this.onFullscreenClickBound);
     for (const unsub of this.unsubscribers) {
       unsub();
     }

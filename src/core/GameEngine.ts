@@ -20,7 +20,11 @@ import { CodexModal } from '../ui/CodexModal';
 import { HudOverlay } from '../ui/HudOverlay';
 import { LeaderboardPanel } from '../ui/LeaderboardPanel';
 import { MutationModal } from '../ui/MutationModal';
-import { TouchControls } from '../ui/TouchControls';
+import {
+  toggleFullscreenLandscape,
+  TouchControls,
+  tryLockLandscape,
+} from '../ui/TouchControls';
 
 export interface EngineMountTargets {
   canvas: HTMLCanvasElement;
@@ -77,6 +81,8 @@ export class GameEngine {
   private timeScale = 1.0;
 
   private mode: GameMode = 'menu';
+  private orientationPaused = false;
+  private orientationResizeTimeoutId: number | null = null;
   private settingsOpenedFromRank = false;
   private codexOpenedFromPlaying = false;
   private currentSettings: GameSettings;
@@ -89,6 +95,7 @@ export class GameEngine {
 
   private readonly engineUnsubscribers: Array<() => void> = [];
   private readonly onResizeBound: () => void;
+  private readonly onOrientationChangeBound: () => void;
   private readonly onBeforeUnloadBound: () => void;
   private readonly onVisibilityChangeBound: () => void;
   private readonly onPauseKeyBound: (e: KeyboardEvent) => void;
@@ -182,6 +189,11 @@ export class GameEngine {
     this.hud.onToggleMute(() => {
       this.audio.toggleMute();
     });
+    this.hud.onOpenCodex(() => {
+      if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+        this.openCodexModal();
+      }
+    });
     this.hud.onOpenSettings(() => {
       if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
         this.openSettingsModal(false);
@@ -191,6 +203,9 @@ export class GameEngine {
       if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
         void this.openPauseLeaderboard();
       }
+    });
+    this.hud.onToggleFullscreen(() => {
+      void toggleFullscreenLandscape();
     });
 
     // Phase 3 Mutation System & Purge Modal
@@ -229,6 +244,14 @@ export class GameEngine {
     this.codexModal = new CodexModal(targets.hudRoot, this.codex, () => this.closeCodexModal());
 
     this.touchControls = new TouchControls(targets.touchRoot, this.input);
+    this.touchControls.onOrientationPauseChange((paused) => {
+      this.orientationPaused = paused;
+      if (paused) {
+        this.input.setInputLocked(true);
+      } else if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+        this.input.setInputLocked(false);
+      }
+    });
     this.applySettings(this.currentSettings);
 
     // Wire cross-system events
@@ -278,6 +301,16 @@ export class GameEngine {
     this.enterStartMenu();
 
     this.onResizeBound = this.handleResize.bind(this);
+    this.onOrientationChangeBound = () => {
+      this.handleResize();
+      if (this.orientationResizeTimeoutId !== null) {
+        window.clearTimeout(this.orientationResizeTimeoutId);
+      }
+      this.orientationResizeTimeoutId = window.setTimeout(() => {
+        this.orientationResizeTimeoutId = null;
+        this.handleResize();
+      }, 140);
+    };
     this.onBeforeUnloadBound = () => this.saveIfPlaying();
     this.onVisibilityChangeBound = () => {
       if (document.visibilityState === 'hidden') {
@@ -296,6 +329,7 @@ export class GameEngine {
     this.tickBound = this.tick.bind(this);
 
     window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('orientationchange', this.onOrientationChangeBound);
     window.addEventListener('beforeunload', this.onBeforeUnloadBound);
     document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.addEventListener('keydown', this.onPauseKeyBound);
@@ -315,7 +349,12 @@ export class GameEngine {
 
   dispose(): void {
     this.stop();
+    if (this.orientationResizeTimeoutId !== null) {
+      window.clearTimeout(this.orientationResizeTimeoutId);
+      this.orientationResizeTimeoutId = null;
+    }
     window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('orientationchange', this.onOrientationChangeBound);
     window.removeEventListener('beforeunload', this.onBeforeUnloadBound);
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.removeEventListener('keydown', this.onPauseKeyBound);
@@ -417,6 +456,9 @@ export class GameEngine {
   }
 
   private startNewRun(): void {
+    if (this.touchControls.isTouchDevice()) {
+      void tryLockLandscape();
+    }
     this.saveManager.clear();
     this.codex.resetRunTrackers();
     this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -439,7 +481,7 @@ export class GameEngine {
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
-    this.input.setInputLocked(false);
+    this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
   }
@@ -449,6 +491,9 @@ export class GameEngine {
     if (!snap) {
       this.startNewRun();
       return;
+    }
+    if (this.touchControls.isTouchDevice()) {
+      void tryLockLandscape();
     }
 
     this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -474,7 +519,7 @@ export class GameEngine {
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
-    this.input.setInputLocked(false);
+    this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
     this.events.emit('hud:toast', {
@@ -615,8 +660,8 @@ export class GameEngine {
       return;
     }
 
-    if (this.mode === 'paused') {
-      // Freeze gameplay cleanly while rendering the current frame
+    if (this.mode === 'paused' || this.orientationPaused) {
+      // Freeze gameplay cleanly while paused or while Portrait Rotate Overlay is active
       this.renderer.render(this.scene, this.cameraRig.camera);
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
