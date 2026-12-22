@@ -122,7 +122,7 @@ export class MutationModal {
     this.selectedIndex = null;
     this.confirmBtnEl.disabled = true;
 
-    this.renderIncoming(payload.incoming);
+    this.renderIncoming(payload.incoming, payload.incomingIsApex);
     this.renderActiveCards(payload);
     this.renderPreview();
 
@@ -146,9 +146,11 @@ export class MutationModal {
     this.overlayEl.remove();
   }
 
-  private renderIncoming(animal: AnimalData): void {
-    const tierHex = hexToCss(TIER_COLORS[animal.tier]);
+  private renderIncoming(animal: AnimalData, isApex: boolean): void {
+    const tierHex = isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]);
     const colorHex = hexToCss(animal.color);
+    const pwrVal = animal.powerValue + (isApex ? 350 : 0);
+    const newPill = isApex ? '⚡ APEX DNA' : 'DNA BARU';
     this.incomingWrapEl.style.borderColor = tierHex;
     this.incomingWrapEl.innerHTML = `
       <div class="purge-incoming-badge" style="background:${colorHex};border-color:${tierHex}">
@@ -157,12 +159,12 @@ export class MutationModal {
       </div>
       <div class="purge-incoming-info">
         <div class="purge-incoming-top">
-          <span class="purge-new-pill">DNA BARU</span>
+          <span class="purge-new-pill">${newPill}</span>
           <strong class="purge-animal-name">${animal.name}</strong>
           <span class="purge-socket-tag">${SOCKET_LABELS[animal.socket]}</span>
-          <span class="purge-pwr-tag">PWR +${animal.powerValue}</span>
+          <span class="purge-pwr-tag">PWR +${pwrVal}</span>
         </div>
-        <div class="purge-stats-line">${animal.statSummary}</div>
+        <div class="purge-stats-line">${animal.statSummary}${isApex ? ' (+20% Apex)' : ''}</div>
         <div class="purge-skill-line">Skill: <strong>${animal.skill.name}</strong> — ${animal.skill.description}</div>
       </div>
     `;
@@ -173,10 +175,11 @@ export class MutationModal {
 
     payload.activeDNA.forEach((animal, index) => {
       const preview = payload.previewReplace(index);
+      const isApex = payload.apexIds.has(animal.id);
       const delta = preview.powerDelta;
       const deltaClass = delta > 0 ? 'is-pos' : delta < 0 ? 'is-neg' : 'is-flat';
       const deltaText = delta > 0 ? `+${delta} PWR` : `${delta} PWR`;
-      const tierHex = hexToCss(TIER_COLORS[animal.tier]);
+      const tierHex = isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]);
       const colorHex = hexToCss(animal.color);
 
       const card = document.createElement('button');
@@ -186,7 +189,7 @@ export class MutationModal {
       card.innerHTML = `
         <div class="purge-card-head">
           <span class="purge-card-icon" style="background:${colorHex};border-color:${tierHex}">${animal.iconCode}</span>
-          <span class="purge-card-tier" style="color:${tierHex}">T${animal.tier}</span>
+          <span class="purge-card-tier" style="color:${tierHex}">${isApex ? '⚡' : ''}T${animal.tier}</span>
           <span class="purge-delta ${deltaClass}">${deltaText}</span>
         </div>
         <div class="purge-card-name">${animal.name}</div>

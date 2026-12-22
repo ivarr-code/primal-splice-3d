@@ -6,10 +6,17 @@ import type { CollisionRegistry, Position2D } from '../world/CollisionRegistry';
 import { getHeight } from '../world/TerrainHeight';
 
 export type AnimalAttackCallback = (animal: Animal) => void;
+export type BossAoeDetonateCallback = (
+  boss: Animal,
+  centerX: number,
+  centerZ: number,
+  radius: number,
+) => void;
 
 const TELEGRAPH_DURATION = 0.26;
 const PATROL_RADIUS = 11;
 const LEASH_DISTANCE = 28;
+const BOSS_LEASH_DISTANCE = 44;
 const FLEE_SAFE_DISTANCE = 20;
 
 function lerpAngle(current: number, target: number, alpha: number): number {
@@ -33,7 +40,12 @@ export class AnimalAISystem {
     private readonly collisions: CollisionRegistry,
   ) {}
 
-  update(dt: number, player: Player, onAnimalStrike: AnimalAttackCallback): void {
+  update(
+    dt: number,
+    player: Player,
+    onAnimalStrike: AnimalAttackCallback,
+    onBossAoeDetonate?: BossAoeDetonateCallback,
+  ): void {
     const animals = this.entities.getAnimals();
     const count = animals.length;
     const playerAlive = !player.isDead;
@@ -47,9 +59,28 @@ export class AnimalAISystem {
       if (animal.attackCooldownTimer > 0) {
         animal.attackCooldownTimer = Math.max(0, animal.attackCooldownTimer - dt);
       }
+      if (animal.data.isBoss && animal.aoeCooldownTimer > 0) {
+        animal.aoeCooldownTimer = Math.max(0, animal.aoeCooldownTimer - dt);
+      }
 
       const ax = animal.position.x;
       const az = animal.position.z;
+
+      // Stunned animals cannot act or move voluntarily (only knockback decays)
+      if (animal.stunTimer > 0) {
+        animal.stunTimer = Math.max(0, animal.stunTimer - dt);
+        const kbDecay = Math.exp(-9.5 * dt);
+        const nextX = ax + animal.knockbackVel.x * dt;
+        const nextZ = az + animal.knockbackVel.y * dt;
+        animal.knockbackVel.multiplyScalar(kbDecay);
+        this.collisions.resolveCircle(nextX, nextZ, animal.data.collisionRadius, this.resolvedPos);
+        animal.position.x = this.resolvedPos.x;
+        animal.position.z = this.resolvedPos.z;
+        animal.position.y = getHeight(animal.position.x, animal.position.z) + animal.data.hoverHeight;
+        animal.currentSpeed = 0;
+        continue;
+      }
+
       const toPlayerX = px - ax;
       const toPlayerZ = pz - az;
       const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
@@ -59,12 +90,36 @@ export class AnimalAISystem {
       const distFromHome = Math.hypot(toHomeX, toHomeZ);
 
       const { behavior, detectRadius, attackRange, speed, collisionRadius } = animal.data;
+      const leashDist = animal.data.isBoss ? BOSS_LEASH_DISTANCE : LEASH_DISTANCE;
 
       // State transitions
       if (!playerAlive) {
-        if (animal.aiState === 'chase' || animal.aiState === 'telegraph') {
+        if (
+          animal.aiState === 'chase' ||
+          animal.aiState === 'telegraph' ||
+          animal.aiState === 'aoe_telegraph'
+        ) {
           animal.provoked = false;
           animal.aiState = 'return';
+        }
+      } else if (animal.aiState === 'aoe_telegraph') {
+        animal.aoeTelegraphTimer -= dt;
+        if (distToPlayer > 0.05) {
+          const targetYaw = Math.atan2(toPlayerX, toPlayerZ);
+          animal.facingYaw = lerpAngle(animal.facingYaw, targetYaw, 1 - Math.exp(-10 * dt));
+        }
+
+        if (animal.aoeTelegraphTimer <= 0) {
+          animal.aoeCooldownTimer = animal.data.bossAoeCooldown ?? 7.5;
+          animal.attackCooldownTimer = 0.85;
+          animal.triggerLungeVisual();
+          onBossAoeDetonate?.(
+            animal,
+            animal.aoeTargetX,
+            animal.aoeTargetZ,
+            animal.data.bossAoeRadius ?? 6.5,
+          );
+          animal.aiState = 'chase';
         }
       } else if (animal.aiState === 'telegraph') {
         animal.telegraphTimer -= dt;
@@ -98,11 +153,11 @@ export class AnimalAISystem {
           if (distFromHome < 3.0) {
             animal.aiState = 'patrol';
             animal.provoked = false;
-          } else if (behavior === 'aggressive' && distToPlayer < detectRadius * 0.65 && distFromHome < LEASH_DISTANCE * 0.6) {
+          } else if (behavior === 'aggressive' && distToPlayer < detectRadius * 0.65 && distFromHome < leashDist * 0.6) {
             animal.aiState = 'chase';
           }
         } else if (shouldAggro) {
-          if (distFromHome > LEASH_DISTANCE || distToPlayer > detectRadius * 2.15) {
+          if (distFromHome > leashDist || distToPlayer > detectRadius * 2.15) {
             animal.provoked = false;
             animal.aiState = 'return';
           } else {
@@ -161,6 +216,33 @@ export class AnimalAISystem {
         }
 
         case 'chase': {
+          // Biome Boss special AoE telegraph trigger when off cooldown & player in range
+          if (
+            animal.data.isBoss &&
+            animal.aoeCooldownTimer <= 0 &&
+            playerAlive &&
+            distToPlayer <= (animal.data.bossAoeRadius ?? 6.5) + 3.2
+          ) {
+            const telegraphDur = animal.data.bossAoeTelegraph ?? 0.85;
+            const aoeRadius = animal.data.bossAoeRadius ?? 6.5;
+            const isNova = animal.data.bossAoeType === 'venom_nova';
+            // Ground Slam centers on Alpha Grizzly; Venom Nova targets player's position
+            animal.aoeTargetX = isNova ? px : ax;
+            animal.aoeTargetZ = isNova ? pz : az;
+            animal.aoeTelegraphTimer = telegraphDur;
+            animal.aiState = 'aoe_telegraph';
+
+            this.entities.spawnAoeTelegraph(
+              animal.aoeTargetX,
+              animal.aoeTargetZ,
+              aoeRadius,
+              telegraphDur,
+              isNova ? 0xa855f7 : 0xef4444,
+            );
+            desiredSpeed = 0;
+            break;
+          }
+
           const stopRange = attackRange + player.radius * 0.5;
           if (distToPlayer <= stopRange) {
             // In strike distance: face player and start telegraph when off cooldown
@@ -180,7 +262,8 @@ export class AnimalAISystem {
           break;
         }
 
-        case 'telegraph': {
+        case 'telegraph':
+        case 'aoe_telegraph': {
           // Hold stance during brief telegraph
           desiredSpeed = 0;
           break;

@@ -1,11 +1,20 @@
 import * as THREE from 'three';
-import { ANIMALS, type AnimalData, type AnimalId } from '../data/animals';
+import {
+  ANIMALS,
+  BOSS_ANIMALS,
+  type AnimalData,
+  type AnimalId,
+  type BossId,
+} from '../data/animals';
 import { PLAYABLE_RADIUS, SPAWN_CLEAR_RADIUS } from '../data/biomes';
 import type { AssetFactory } from '../core/AssetFactory';
+import type { EventBus } from '../core/EventBus';
 import type { CollisionRegistry } from '../world/CollisionRegistry';
 import { getHeight, getTerrainSlope } from '../world/TerrainHeight';
 import { Animal } from './Animal';
 import { DnaOrb } from './DnaOrb';
+
+const BOSS_RESPAWN_DELAY_SEC = 90;
 
 interface SlashEffect {
   mesh: THREE.Mesh;
@@ -23,9 +32,93 @@ interface BurstParticle {
   spin: number;
 }
 
+interface AoeTelegraphEffect {
+  group: THREE.Group;
+  ringMesh: THREE.Mesh;
+  fillMesh: THREE.Mesh;
+  ringGeo: THREE.BufferGeometry;
+  fillGeo: THREE.BufferGeometry;
+  ringMat: THREE.MeshBasicMaterial;
+  fillMat: THREE.MeshBasicMaterial;
+  age: number;
+  duration: number;
+  cancelled: boolean;
+  onDetonate?: () => void;
+}
+
+interface PoisonPuddleHazard {
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  mat: THREE.MeshBasicMaterial;
+  x: number;
+  z: number;
+  radius: number;
+  remaining: number;
+  tickTimer: number;
+  damagePerTick: number;
+  onHitPlayer: (damage: number, x: number, z: number) => void;
+}
+
+export interface ProjectileHitCallback {
+  (x: number, y: number, z: number, directAnimal: Animal | null): void;
+}
+
+interface ActiveProjectile {
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  pos: THREE.Vector3;
+  dirX: number;
+  dirZ: number;
+  speed: number;
+  traveled: number;
+  maxDistance: number;
+  trailAccum: number;
+  onHit: ProjectileHitCallback;
+}
+
+/** Builds a ground-conformal ring/disc geometry hugging TerrainHeight.getHeight(x, z). */
+function createGroundDiscGeometry(
+  cx: number,
+  cz: number,
+  innerR: number,
+  outerR: number,
+  segments = 24,
+  lift = 0.16,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+
+    const ix = cx + cos * innerR;
+    const iz = cz + sin * innerR;
+    const ox = cx + cos * outerR;
+    const oz = cz + sin * outerR;
+
+    positions.push(cos * innerR, getHeight(ix, iz) - getHeight(cx, cz) + lift, sin * innerR);
+    positions.push(cos * outerR, getHeight(ox, oz) - getHeight(cx, cz) + lift, sin * outerR);
+
+    if (i < segments) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2);
+      indices.push(base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
- * Manages wildlife population (24–30 active creatures across all 3 biomes),
- * collectible DNA Orbs, and lightweight 3D combat/absorption VFX with clean disposal.
+ * Manages wildlife population across 10 species + 2 Biome Bosses (90s respawn cycle),
+ * collectible regular & Apex DNA Orbs, ground-hugging Boss AoE telegraphs,
+ * Emperor Scorpion poison puddles, Venom Spit projectiles, and low-poly VFX.
  */
 export class EntityManager {
   private readonly root = new THREE.Group();
@@ -33,6 +126,10 @@ export class EntityManager {
   private readonly orbs: DnaOrb[] = [];
   private readonly slashes: SlashEffect[] = [];
   private readonly particles: BurstParticle[] = [];
+  private readonly telegraphs: AoeTelegraphEffect[] = [];
+  private readonly puddles: PoisonPuddleHazard[] = [];
+  private readonly projectiles: ActiveProjectile[] = [];
+  private readonly bossRespawnTimers = new Map<BossId, number>();
 
   private respawnCheckTimer = 0;
 
@@ -40,17 +137,22 @@ export class EntityManager {
     scene: THREE.Scene,
     private readonly assets: AssetFactory,
     private readonly collisions: CollisionRegistry,
+    private readonly events: EventBus,
   ) {
     this.root.name = 'entities_root';
     scene.add(this.root);
   }
 
-  /** Populates the island initially across all 7 species. */
+  /** Populates the island initially across all 10 species + 2 Biome Bosses. */
   populateInitialWildlife(playerPos: THREE.Vector3): void {
     for (const species of ANIMALS) {
       for (let i = 0; i < species.populationTarget; i++) {
         this.trySpawnSpecies(species, playerPos, 16);
       }
+    }
+
+    for (const boss of BOSS_ANIMALS) {
+      this.trySpawnSpecies(boss, playerPos, 30);
     }
   }
 
@@ -62,16 +164,40 @@ export class EntityManager {
     return this.orbs;
   }
 
+  findNearbyBoss(playerPos: THREE.Vector3, maxRadius = 28): Animal | null {
+    let closest: Animal | null = null;
+    let bestDistSq = maxRadius * maxRadius;
+
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (!a.alive || !a.data.isBoss) continue;
+      const dx = a.position.x - playerPos.x;
+      const dz = a.position.z - playerPos.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq <= bestDistSq) {
+        bestDistSq = distSq;
+        closest = a;
+      }
+    }
+
+    return closest;
+  }
+
   removeAnimal(animal: Animal): void {
     const idx = this.animals.indexOf(animal);
     if (idx === -1) return;
     this.animals.splice(idx, 1);
     this.root.remove(animal.mesh);
     animal.dispose();
+
+    // Schedule 90-second respawn timer if a Biome Boss was defeated
+    if (animal.data.isBoss) {
+      this.bossRespawnTimers.set(animal.data.id as BossId, BOSS_RESPAWN_DELAY_SEC);
+    }
   }
 
-  spawnDnaOrb(animal: AnimalData, x: number, z: number): DnaOrb {
-    const orb = new DnaOrb(animal, x, z, this.assets);
+  spawnDnaOrb(animal: AnimalData, x: number, z: number, isApex = false): DnaOrb {
+    const orb = new DnaOrb(animal, x, z, this.assets, isApex);
     this.orbs.push(orb);
     this.root.add(orb.mesh);
     return orb;
@@ -102,6 +228,131 @@ export class EntityManager {
     }
 
     return best;
+  }
+
+  /** Spawns a ground-hugging expanding AoE telegraph ring (for Boss Ground Slam / Venom Nova or Quake Stomp). */
+  spawnAoeTelegraph(
+    x: number,
+    z: number,
+    radius: number,
+    duration: number,
+    color: number,
+    onDetonate?: () => void,
+  ): AoeTelegraphEffect {
+    const baseY = getHeight(x, z);
+    const group = new THREE.Group();
+    group.position.set(x, baseY, z);
+
+    const ringGeo = createGroundDiscGeometry(x, z, Math.max(0.2, radius - 0.38), radius, 28, 0.17);
+    const fillGeo = createGroundDiscGeometry(x, z, 0.05, radius, 24, 0.14);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.3,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+    fillMesh.scale.set(0.12, 1, 0.12);
+    group.add(ringMesh, fillMesh);
+    this.root.add(group);
+
+    const fx: AoeTelegraphEffect = {
+      group,
+      ringMesh,
+      fillMesh,
+      ringGeo,
+      fillGeo,
+      ringMat,
+      fillMat,
+      age: 0,
+      duration,
+      cancelled: false,
+      onDetonate,
+    };
+    this.telegraphs.push(fx);
+    return fx;
+  }
+
+  /** Spawns a ground-hugging bubbling poison puddle hazard (Emperor Scorpion Venom Nova). */
+  spawnPoisonPuddle(
+    x: number,
+    z: number,
+    radius: number,
+    duration: number,
+    damagePerTick: number,
+    onHitPlayer: (damage: number, px: number, pz: number) => void,
+  ): void {
+    const baseY = getHeight(x, z);
+    const geo = createGroundDiscGeometry(x, z, 0.05, radius, 24, 0.14);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xa855f7,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, baseY, z);
+    this.root.add(mesh);
+
+    this.puddles.push({
+      mesh,
+      geo,
+      mat,
+      x,
+      z,
+      radius,
+      remaining: duration,
+      tickTimer: 0.35,
+      damagePerTick,
+      onHitPlayer,
+    });
+  }
+
+  /** Launches a player Venom Spit projectile traveling forward over terrain. */
+  spawnProjectile(
+    origin: THREE.Vector3,
+    dirX: number,
+    dirZ: number,
+    speed: number,
+    maxDistance: number,
+    onHit: ProjectileHitCallback,
+  ): void {
+    const material = new THREE.MeshStandardMaterial({
+      color: 0x84cc16,
+      emissive: 0xa855f7,
+      emissiveIntensity: 0.9,
+      flatShading: true,
+      roughness: 0.2,
+    });
+    const mesh = new THREE.Mesh(this.assets.getProjectileGeometry(), material);
+    const pos = new THREE.Vector3(origin.x + dirX * 0.9, origin.y + 1.15, origin.z + dirZ * 0.9);
+    mesh.position.copy(pos);
+    this.root.add(mesh);
+
+    this.projectiles.push({
+      mesh,
+      material,
+      pos,
+      dirX,
+      dirZ,
+      speed,
+      traveled: 0,
+      maxDistance,
+      trailAccum: 0,
+      onHit,
+    });
   }
 
   /** Spawns a brief 3D low-poly melee slash arc in front of the attacker. */
@@ -162,25 +413,37 @@ export class EntityManager {
     }
   }
 
-  /** Resets hostility of nearby animals when player respawns at center. */
+  /** Resets hostility of nearby animals and clears active ground hazards on respawn. */
   calmAllAnimals(): void {
     for (let i = 0; i < this.animals.length; i++) {
       const a = this.animals[i];
       a.provoked = false;
       a.telegraphTimer = 0;
+      a.aoeTelegraphTimer = 0;
+      a.stunTimer = 0;
       if (a.aiState !== 'patrol') {
         a.aiState = 'return';
       }
     }
+
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      this.disposeTelegraph(i);
+    }
+    for (let i = this.puddles.length - 1; i >= 0; i--) {
+      this.disposePuddle(i);
+    }
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      this.disposeProjectile(i);
+    }
   }
 
   update(dt: number, playerPos: THREE.Vector3, cameraQuat: THREE.Quaternion): void {
-    // Update animal visual poses & HP bars
+    // 1. Update animal visual poses & HP bars
     for (let i = 0; i < this.animals.length; i++) {
       this.animals[i].updateVisuals(dt, cameraQuat);
     }
 
-    // Update DNA Orbs and prune expired ones
+    // 2. Update DNA Orbs and prune expired ones
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const orb = this.orbs[i];
       orb.update(dt);
@@ -191,7 +454,102 @@ export class EntityManager {
       }
     }
 
-    // Update 3D slash arcs
+    // 3. Update ground AoE telegraphs
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const fx = this.telegraphs[i];
+      if (fx.cancelled) {
+        this.disposeTelegraph(i);
+        continue;
+      }
+      fx.age += dt;
+      const t = Math.min(1, fx.age / Math.max(0.05, fx.duration));
+      const fillScale = 0.12 + t * 0.88;
+      fx.fillMesh.scale.set(fillScale, 1, fillScale);
+      fx.fillMat.opacity = 0.22 + t * 0.34;
+      fx.ringMat.opacity = 0.72 + Math.sin(fx.age * 26) * 0.22;
+
+      if (t >= 1) {
+        const cb = fx.onDetonate;
+        this.disposeTelegraph(i);
+        cb?.();
+      }
+    }
+
+    // 4. Update Emperor Scorpion poison puddles
+    for (let i = this.puddles.length - 1; i >= 0; i--) {
+      const p = this.puddles[i];
+      p.remaining -= dt;
+      if (p.remaining <= 0) {
+        this.disposePuddle(i);
+        continue;
+      }
+
+      p.mat.opacity = Math.min(0.45, p.remaining * 0.45) * (0.85 + Math.sin(p.remaining * 9) * 0.15);
+      p.tickTimer -= dt;
+      if (p.tickTimer <= 0) {
+        p.tickTimer = 0.6;
+        // Occasional toxic bubble particle
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * p.radius * 0.85;
+        const bx = p.x + Math.cos(a) * r;
+        const bz = p.z + Math.sin(a) * r;
+        this.spawnImpactParticles({ x: bx, y: getHeight(bx, bz) + 0.25, z: bz }, 0xc026d3, 2, 2.6);
+
+        const dx = playerPos.x - p.x;
+        const dz = playerPos.z - p.z;
+        if (dx * dx + dz * dz <= p.radius * p.radius) {
+          p.onHitPlayer(p.damagePerTick, p.x, p.z);
+        }
+      }
+    }
+
+    // 5. Update Venom Spit projectiles
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const proj = this.projectiles[i];
+      const step = proj.speed * dt;
+      proj.pos.x += proj.dirX * step;
+      proj.pos.z += proj.dirZ * step;
+      proj.traveled += step;
+
+      // Follow terrain elevation gracefully at chest height so shots glide smoothly over hills
+      const groundY = getHeight(proj.pos.x, proj.pos.z);
+      proj.pos.y = Math.max(groundY + 0.9, proj.pos.y + (groundY + 1.05 - proj.pos.y) * Math.min(1, 10 * dt));
+      proj.mesh.position.copy(proj.pos);
+      proj.mesh.rotation.y += dt * 12;
+      proj.mesh.rotation.x += dt * 8;
+
+      proj.trailAccum += dt;
+      if (proj.trailAccum >= 0.045) {
+        proj.trailAccum = 0;
+        this.spawnImpactParticles(proj.pos, 0x84cc16, 1, 1.8);
+      }
+
+      // Check direct hit against living animals
+      let hitAnimal: Animal | null = null;
+      for (let j = 0; j < this.animals.length; j++) {
+        const a = this.animals[j];
+        if (!a.alive) continue;
+        const dx = a.position.x - proj.pos.x;
+        const dz = a.position.z - proj.pos.z;
+        const hitR = a.data.collisionRadius + 0.55;
+        if (dx * dx + dz * dz <= hitR * hitR) {
+          hitAnimal = a;
+          break;
+        }
+      }
+
+      const hitProp = this.collisions.hasOverlap(proj.pos.x, proj.pos.z, 0.3, 0);
+      const outOfBounds = Math.hypot(proj.pos.x, proj.pos.z) > PLAYABLE_RADIUS;
+
+      if (hitAnimal || hitProp || outOfBounds || proj.traveled >= proj.maxDistance) {
+        const { x, y, z } = proj.pos;
+        const cb = proj.onHit;
+        this.disposeProjectile(i);
+        cb(x, y, z, hitAnimal);
+      }
+    }
+
+    // 6. Update 3D slash arcs
     for (let i = this.slashes.length - 1; i >= 0; i--) {
       const s = this.slashes[i];
       s.age += dt;
@@ -207,7 +565,7 @@ export class EntityManager {
       }
     }
 
-    // Update impact/absorb particles
+    // 7. Update impact/absorb particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.age += dt;
@@ -227,7 +585,26 @@ export class EntityManager {
       }
     }
 
-    // Periodic off-screen wildlife population replenishment
+    // 8. Tick 90s Boss respawn timers
+    for (const [bossId, remaining] of this.bossRespawnTimers) {
+      const next = remaining - dt;
+      if (next <= 0) {
+        const bossData = BOSS_ANIMALS.find((b) => b.id === bossId);
+        if (bossData && this.trySpawnSpecies(bossData, playerPos, 28)) {
+          this.bossRespawnTimers.delete(bossId);
+          this.events.emit('hud:toast', {
+            message: `⚠ Boss ${bossData.name} muncul kembali di Zona ${bossData.biomeZone}!`,
+            accentColor: bossId === 'boss_emperor_scorpion' ? '#c026d3' : '#f97316',
+          });
+        } else {
+          this.bossRespawnTimers.set(bossId, 3);
+        }
+      } else {
+        this.bossRespawnTimers.set(bossId, next);
+      }
+    }
+
+    // 9. Periodic off-screen wildlife population replenishment
     this.respawnCheckTimer += dt;
     if (this.respawnCheckTimer >= 2.2) {
       this.respawnCheckTimer = 0;
@@ -248,6 +625,10 @@ export class EntityManager {
     }
     this.orbs.length = 0;
 
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) this.disposeTelegraph(i);
+    for (let i = this.puddles.length - 1; i >= 0; i--) this.disposePuddle(i);
+    for (let i = this.projectiles.length - 1; i >= 0; i--) this.disposeProjectile(i);
+
     for (const s of this.slashes) {
       this.root.remove(s.mesh);
       s.material.dispose();
@@ -259,6 +640,32 @@ export class EntityManager {
       p.material.dispose();
     }
     this.particles.length = 0;
+    this.bossRespawnTimers.clear();
+  }
+
+  private disposeTelegraph(idx: number): void {
+    const fx = this.telegraphs[idx];
+    this.telegraphs.splice(idx, 1);
+    this.root.remove(fx.group);
+    fx.ringGeo.dispose();
+    fx.fillGeo.dispose();
+    fx.ringMat.dispose();
+    fx.fillMat.dispose();
+  }
+
+  private disposePuddle(idx: number): void {
+    const p = this.puddles[idx];
+    this.puddles.splice(idx, 1);
+    this.root.remove(p.mesh);
+    p.geo.dispose();
+    p.mat.dispose();
+  }
+
+  private disposeProjectile(idx: number): void {
+    const proj = this.projectiles[idx];
+    this.projectiles.splice(idx, 1);
+    this.root.remove(proj.mesh);
+    proj.material.dispose();
   }
 
   private maintainPopulation(playerPos: THREE.Vector3): void {
@@ -267,7 +674,6 @@ export class EntityManager {
       counts.set(a.data.id, (counts.get(a.data.id) ?? 0) + 1);
     }
 
-    // Spawn at most 2 creatures per tick to keep frame times flat
     let spawnedThisTick = 0;
     for (const species of ANIMALS) {
       const current = counts.get(species.id) ?? 0;
@@ -289,15 +695,14 @@ export class EntityManager {
     const maxRSq = species.spawnMaxRadius * species.spawnMaxRadius;
     const minPlayerSq = minDistFromPlayer * minDistFromPlayer;
 
-    for (let attempt = 0; attempt < 24; attempt++) {
+    for (let attempt = 0; attempt < 32; attempt++) {
       const angle = Math.random() * Math.PI * 2;
       const r = Math.sqrt(minRSq + Math.random() * (maxRSq - minRSq));
-      if (r < SPAWN_CLEAR_RADIUS + 3 || r > PLAYABLE_RADIUS - 3) continue;
+      if (r < SPAWN_CLEAR_RADIUS + 3 || r > PLAYABLE_RADIUS - 4) continue;
 
       const x = Math.cos(angle) * r;
       const z = Math.sin(angle) * r;
 
-      // Stay outside player's immediate field of view when respawning
       const pdx = x - playerPos.x;
       const pdz = z - playerPos.z;
       if (pdx * pdx + pdz * pdz < minPlayerSq) continue;
@@ -307,10 +712,10 @@ export class EntityManager {
 
       if (species.hoverHeight === 0 && getTerrainSlope(x, z) > 0.36) continue;
 
-      // Avoid spawning inside solid props
-      if (this.collisions.hasOverlap(x, z, species.collisionRadius, 0.7)) continue;
+      if (this.collisions.hasOverlap(x, z, species.collisionRadius, species.isBoss ? 1.2 : 0.7)) {
+        continue;
+      }
 
-      // Avoid stacking right on top of another animal
       let tooClose = false;
       for (let i = 0; i < this.animals.length; i++) {
         const other = this.animals[i];

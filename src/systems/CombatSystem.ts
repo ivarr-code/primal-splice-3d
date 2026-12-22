@@ -1,4 +1,4 @@
-import { TIER_COLORS, type AnimalData, type AnimalId } from '../data/animals';
+import { ANIMAL_BY_ID, TIER_COLORS, type AnimalData, type AnimalId } from '../data/animals';
 import type { DamageKind, EventBus, SkillSlotHudState } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
 import type { Animal, DotKind } from '../entities/Animal';
@@ -10,7 +10,7 @@ const MELEE_RANGE = 3.25;
 const MELEE_HALF_ARC_COS = Math.cos((135 * Math.PI) / 360);
 const AIM_ASSIST_RANGE = 6.2;
 const AIM_ASSIST_CONE_COS = Math.cos((40 * Math.PI) / 180);
-const ORB_INTERACT_RADIUS = 3.1;
+const ORB_INTERACT_RADIUS = 3.2;
 const HITSTOP_DURATION = 0.045;
 const CRIT_MULTIPLIER = 1.6;
 
@@ -18,6 +18,7 @@ interface ActiveChargeAttack {
   remaining: number;
   damage: number;
   knockback: number;
+  stunDuration: number;
   hitIds: Set<number>;
 }
 
@@ -114,6 +115,7 @@ export class CombatSystem {
       this.activePromptOrb = nearestOrb;
       this.events.emit('hud:orbPrompt', {
         animal: nearestOrb ? nearestOrb.animal : null,
+        isApex: nearestOrb ? nearestOrb.isApex : false,
       });
     }
 
@@ -157,6 +159,80 @@ export class CombatSystem {
       },
       kind: 'normal',
     });
+  }
+
+  /** Called by AnimalAISystem when a Biome Boss finishes its Ground Slam or Venom Nova telegraph. */
+  handleBossAoeDetonate(boss: Animal, centerX: number, centerZ: number, radius: number): void {
+    if (!boss.alive) return;
+    const aoeType = boss.data.bossAoeType ?? 'ground_slam';
+
+    this.events.emit('combat:bossAoe', {
+      bossId: boss.data.id,
+      aoeType,
+    });
+
+    const fxColor = aoeType === 'venom_nova' ? 0xc026d3 : 0xf97316;
+    this.entities.spawnImpactParticles(
+      { x: centerX, y: boss.position.y + 0.6, z: centerZ },
+      fxColor,
+      24,
+      8.5,
+    );
+
+    // Check immediate player blast hit
+    if (!this.player.isDead) {
+      const dx = this.player.position.x - centerX;
+      const dz = this.player.position.z - centerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= radius + this.player.radius) {
+        const dirX = dist > 1e-4 ? dx / dist : 1;
+        const dirZ = dist > 1e-4 ? dz / dist : 0;
+        const mult = aoeType === 'ground_slam' ? 1.45 : 1.25;
+        const kb = aoeType === 'ground_slam' ? 14 : 9.5;
+        const rawDamage = Math.round(boss.data.attack * mult);
+        const applied = this.player.takeDamage(rawDamage, dirX, dirZ, kb);
+        if (applied > 0) {
+          this.events.emit('combat:damage', {
+            target: 'player',
+            amount: applied,
+            worldPos: {
+              x: this.player.position.x,
+              y: this.player.position.y + 2.1,
+              z: this.player.position.z,
+            },
+            kind: 'normal',
+          });
+        }
+      }
+    }
+
+    // Emperor Scorpion leaves behind a 3.5-second bubbling poison hazard puddle
+    if (aoeType === 'venom_nova') {
+      this.entities.spawnPoisonPuddle(centerX, centerZ, radius * 0.88, 3.5, 11, (dmg, px, pz) => {
+        if (this.player.isDead) return;
+        const dx = this.player.position.x - px;
+        const dz = this.player.position.z - pz;
+        const d = Math.hypot(dx, dz);
+        const applied = this.player.takeDamage(
+          dmg,
+          d > 1e-4 ? dx / d : 0,
+          d > 1e-4 ? dz / d : 0,
+          1.5,
+        );
+        if (applied > 0) {
+          this.events.emit('combat:damage', {
+            target: 'player',
+            amount: applied,
+            worldPos: {
+              x: this.player.position.x,
+              y: this.player.position.y + 2.0,
+              z: this.player.position.z,
+            },
+            kind: 'poison',
+          });
+        }
+      });
+    }
   }
 
   /** Resets combat cooldowns, charge sweeps, and orb prompts for a fresh run. */
@@ -246,6 +322,7 @@ export class CombatSystem {
           remaining: 0.34,
           damage: Math.round(this.player.attackDamage * 1.55),
           knockback: 18.5,
+          stunDuration: 0,
           hitIds: new Set<number>(),
         };
         this.entities.spawnImpactParticles(
@@ -254,6 +331,68 @@ export class CombatSystem {
           14,
           6.0,
         );
+        break;
+      }
+
+      case 'boar': {
+        // Tusk Rush: short fierce ram + 1s stun on struck enemies
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.35, 0.24, 0.24);
+        this.activeCharge = {
+          remaining: 0.28,
+          damage: Math.round(this.player.attackDamage * 1.45),
+          knockback: 11.5,
+          stunDuration: 1.05,
+          hitIds: new Set<number>(),
+        };
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.5, z: this.player.position.z },
+          0xe8dcc4,
+          12,
+          5.8,
+        );
+        break;
+      }
+
+      case 'cobra': {
+        // Venom Spit: ranged toxic projectile exploding with Poison DoT
+        this.player.tryStartAttack(yaw);
+        const poisonTickDmg = Math.max(
+          8,
+          Math.round(this.player.attackDamage * 0.36 * this.player.dotDamageMult),
+        );
+        const poisonDur = 4.0 * this.player.dotDurationMult;
+        this.entities.spawnProjectile(this.player.position, dirX, dirZ, 24, 18, (hx, hy, hz) => {
+          this.entities.spawnImpactParticles({ x: hx, y: hy, z: hz }, 0x84cc16, 14, 5.8);
+          this.entities.spawnImpactParticles({ x: hx, y: hy, z: hz }, 0xa855f7, 8, 4.5);
+          const hits = this.applyAoeHit(
+            hx,
+            hz,
+            2.6,
+            Math.round(this.player.attackDamage * 1.35),
+            6.5,
+            'skill',
+            { kind: 'poison', damagePerTick: poisonTickDmg, duration: poisonDur },
+          );
+          if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.035);
+        });
+        break;
+      }
+
+      case 'rhino': {
+        // Quake Stomp: heavy radial earth slam AoE + strong circular knockback
+        const px = this.player.position.x;
+        const pz = this.player.position.z;
+        this.entities.spawnAoeTelegraph(px, pz, 5.1, 0.24, 0xb0b8c2);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.4, z: pz }, 0x9ca3af, 22, 8.2);
+        const hits = this.applyAoeHit(
+          px,
+          pz,
+          5.1,
+          Math.round(this.player.attackDamage * 1.95),
+          19.5,
+          'skill',
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.065);
         break;
       }
 
@@ -354,6 +493,10 @@ export class CombatSystem {
           5.8,
         );
         const poisonDur = 4.5 * this.player.dotDurationMult;
+        const poisonTickDmg = Math.max(
+          10,
+          Math.round(this.player.attackDamage * 0.42 * this.player.dotDamageMult),
+        );
         const hits = this.applyArcHit(
           yaw,
           5.2,
@@ -361,7 +504,7 @@ export class CombatSystem {
           Math.round(this.player.attackDamage * 1.8),
           11.0,
           'skill',
-          { kind: 'poison', damagePerTick: Math.max(10, Math.round(this.player.attackDamage * 0.42)), duration: poisonDur },
+          { kind: 'poison', damagePerTick: poisonTickDmg, duration: poisonDur },
         );
         if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
         break;
@@ -419,6 +562,7 @@ export class CombatSystem {
     baseDamage: number,
     knockback: number,
     defaultKind: DamageKind,
+    dot?: { kind: DotKind; damagePerTick: number; duration: number },
   ): number {
     const animals = this.entities.getAnimals();
     const defeated: Animal[] = [];
@@ -436,7 +580,7 @@ export class CombatSystem {
       const dirX = dist > 1e-4 ? dx / dist : 1;
       const dirZ = dist > 1e-4 ? dz / dist : 0;
 
-      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind);
+      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
       hitCount++;
       if (killed) defeated.push(animal);
     }
@@ -469,6 +613,9 @@ export class CombatSystem {
       const dirZ = dist > 1e-4 ? dz / dist : Math.cos(this.player.facingYaw);
 
       const killed = this.damageAnimal(animal, charge.damage, dirX, dirZ, charge.knockback, 'skill');
+      if (!killed && charge.stunDuration > 0) {
+        animal.applyStun(charge.stunDuration);
+      }
       this.hitstopRequested = Math.max(this.hitstopRequested, 0.04);
       if (killed) defeated.push(animal);
     }
@@ -568,17 +715,37 @@ export class CombatSystem {
       const data = animal.data;
 
       this.player.addXp(data.xpReward);
-      this.entities.spawnDnaOrb(data, dropX, dropZ);
-      this.entities.removeAnimal(animal);
-      this.events.emit('combat:animalDefeated', {
-        animal: data,
-        position: { x: dropX, y: dropY, z: dropZ },
-      });
+
+      if (data.isBoss && data.dnaSpeciesId) {
+        const linkedSpecies = ANIMAL_BY_ID[data.dnaSpeciesId];
+        this.entities.spawnDnaOrb(linkedSpecies, dropX, dropZ, true);
+        this.entities.removeAnimal(animal);
+        this.events.emit('combat:bossDefeated', {
+          boss: data,
+          position: { x: dropX, y: dropY, z: dropZ },
+        });
+        this.events.emit('combat:animalDefeated', {
+          animal: data,
+          position: { x: dropX, y: dropY, z: dropZ },
+        });
+        this.events.emit('hud:toast', {
+          message: `🏆 BOSS DIKALAHKAN: ${data.name}! Apex DNA Orb terjatuh (+${data.xpReward} XP)`,
+          accentColor: '#fbbf24',
+        });
+      } else {
+        this.entities.spawnDnaOrb(data, dropX, dropZ, false);
+        this.entities.removeAnimal(animal);
+        this.events.emit('combat:animalDefeated', {
+          animal: data,
+          position: { x: dropX, y: dropY, z: dropZ },
+        });
+      }
     }
   }
 
   private collectOrb(orb: DnaOrb): void {
     const animal = orb.animal;
+    const isApex = orb.isApex;
     const pos = {
       x: orb.position.x,
       y: orb.position.y,
@@ -586,15 +753,16 @@ export class CombatSystem {
     };
 
     orb.collected = true;
-    this.entities.spawnImpactParticles(pos, TIER_COLORS[animal.tier], 16, 6.2);
+    this.entities.spawnImpactParticles(pos, isApex ? 0xfbbf24 : TIER_COLORS[animal.tier], isApex ? 24 : 16, 6.6);
     this.entities.removeOrb(orb);
 
     this.activePromptOrb = null;
-    this.events.emit('hud:orbPrompt', { animal: null });
+    this.events.emit('hud:orbPrompt', { animal: null, isApex: false });
 
-    // MutationSystem listens to DNA_COLLECTED to apply splice, duplicate bonus, or Purge modal
+    // MutationSystem listens to DNA_COLLECTED to apply splice, Apex upgrade, duplicate bonus, or Purge modal
     this.events.emit('DNA_COLLECTED', {
       animal,
+      isApex,
       position: pos,
     });
   }

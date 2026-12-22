@@ -117,6 +117,8 @@ export class AssetFactory {
   private readonly hpBgMat: THREE.MeshBasicMaterial;
   private readonly orbCrystalGeo: THREE.OctahedronGeometry;
   private readonly orbRingGeo: THREE.TorusGeometry;
+  private readonly orbBeaconGeo: THREE.CylinderGeometry;
+  private readonly projectileGeo: THREE.IcosahedronGeometry;
   private readonly slashArcGeo: THREE.BufferGeometry;
   private readonly particleGeo: THREE.OctahedronGeometry;
 
@@ -144,6 +146,9 @@ export class AssetFactory {
     this.orbCrystalGeo = new THREE.OctahedronGeometry(0.36, 0);
     this.orbRingGeo = new THREE.TorusGeometry(0.58, 0.045, 6, 18);
     this.orbRingGeo.rotateX(Math.PI / 2);
+    this.orbBeaconGeo = new THREE.CylinderGeometry(0.14, 0.42, 15, 8, 1, true);
+    this.orbBeaconGeo.translate(0, 7.5, 0);
+    this.projectileGeo = new THREE.IcosahedronGeometry(0.28, 0);
 
     this.slashArcGeo = this.createSlashArcGeometry();
     this.particleGeo = new THREE.OctahedronGeometry(0.12, 0);
@@ -154,6 +159,8 @@ export class AssetFactory {
       this.hpBgMat,
       this.orbCrystalGeo,
       this.orbRingGeo,
+      this.orbBeaconGeo,
+      this.projectileGeo,
       this.slashArcGeo,
       this.particleGeo,
     );
@@ -165,6 +172,14 @@ export class AssetFactory {
 
   getOrbRingGeometry(): THREE.BufferGeometry {
     return this.orbRingGeo;
+  }
+
+  getOrbBeaconGeometry(): THREE.BufferGeometry {
+    return this.orbBeaconGeo;
+  }
+
+  getProjectileGeometry(): THREE.BufferGeometry {
+    return this.projectileGeo;
   }
 
   getSlashArcGeometry(): THREE.BufferGeometry {
@@ -374,6 +389,9 @@ export class AssetFactory {
     root.name = `animal_${animal.id}`;
 
     const bodyGroup = new THREE.Group();
+    if (animal.bossScale && animal.bossScale !== 1) {
+      bodyGroup.scale.setScalar(animal.bossScale);
+    }
     root.add(bodyGroup);
 
     const bodyMesh = new THREE.Mesh(geoSet.body, material);
@@ -447,7 +465,8 @@ export class AssetFactory {
 
     // Mini overhead HP bar (hidden until animal takes damage)
     const hpBarGroup = new THREE.Group();
-    hpBarGroup.position.set(0, geoSet.hpBarHeight, 0);
+    const scaledBarHeight = geoSet.hpBarHeight * (animal.bossScale ?? 1);
+    hpBarGroup.position.set(0, scaledBarHeight, 0);
     hpBarGroup.visible = false;
 
     const bgMesh = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);
@@ -475,7 +494,7 @@ export class AssetFactory {
       claws,
       hpBarGroup,
       hpBarFill,
-      hpBarHeight: geoSet.hpBarHeight,
+      hpBarHeight: scaledBarHeight,
     };
   }
 
@@ -712,6 +731,204 @@ export class AssetFactory {
             [0.36, 0.68, -0.5],
           ],
           hpBarHeight: 2.05,
+        };
+      }
+
+      case 'boar': {
+        const bristleDark = 0x3b281c;
+        const body = mergeColoredParts([
+          // Stout barrel torso
+          { geometry: new THREE.BoxGeometry(0.7, 0.58, 1.06), color: primary, position: [0, 0.62, 0] },
+          // Shaggy dorsal bristle mane
+          { geometry: new THREE.BoxGeometry(0.22, 0.16, 0.94), color: bristleDark, position: [0, 0.95, 0.04] },
+          // Broad head & flat pig snout
+          { geometry: new THREE.BoxGeometry(0.46, 0.42, 0.44), color: primary, position: [0, 0.68, 0.64] },
+          { geometry: new THREE.CylinderGeometry(0.16, 0.18, 0.22, 6), color: 0x8f6650, position: [0, 0.62, 0.92], rotation: [Math.PI / 2, 0, 0] },
+          // Sharp curved upward lower tusks
+          { geometry: new THREE.ConeGeometry(0.055, 0.34, 5), color: accent, position: [-0.21, 0.66, 0.9], rotation: [0.35, 0, 0.45] },
+          { geometry: new THREE.ConeGeometry(0.055, 0.34, 5), color: accent, position: [0.21, 0.66, 0.9], rotation: [0.35, 0, -0.45] },
+          // Eyes & ears
+          { geometry: new THREE.BoxGeometry(0.06, 0.06, 0.05), color: dark, position: [-0.21, 0.78, 0.78] },
+          { geometry: new THREE.BoxGeometry(0.06, 0.06, 0.05), color: dark, position: [0.21, 0.78, 0.78] },
+          { geometry: new THREE.BoxGeometry(0.14, 0.16, 0.08), color: bristleDark, position: [-0.22, 0.95, 0.52], rotation: [0, 0, 0.3] },
+          { geometry: new THREE.BoxGeometry(0.14, 0.16, 0.08), color: bristleDark, position: [0.22, 0.95, 0.52], rotation: [0, 0, -0.3] },
+          // Short curly tail
+          { geometry: new THREE.ConeGeometry(0.06, 0.22, 4), color: bristleDark, position: [0, 0.72, -0.6], rotation: [-1.1, 0, 0] },
+        ]);
+        const limb = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.17, 0.42, 0.18), color: bristleDark, position: [0, -0.21, 0] },
+        ]);
+        return {
+          body,
+          limb,
+          limbOffsets: [
+            [-0.26, 0.42, 0.36],
+            [0.26, 0.42, 0.36],
+            [-0.26, 0.42, -0.36],
+            [0.26, 0.42, -0.36],
+          ],
+          hpBarHeight: 1.55,
+        };
+      }
+
+      case 'cobra': {
+        const bellyLight = 0xbef264;
+        const scaleDark = 0x143322;
+        const body = mergeColoredParts([
+          // Coiled lower serpent base
+          { geometry: new THREE.TorusGeometry(0.42, 0.14, 5, 10), color: primary, position: [0, 0.16, -0.08], rotation: [Math.PI / 2, 0, 0] },
+          // Upright striking neck column
+          { geometry: new THREE.CylinderGeometry(0.14, 0.18, 0.9, 6), color: primary, position: [0, 0.62, 0.2], rotation: [0.16, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.18, 0.72, 0.08), color: bellyLight, position: [0, 0.62, 0.31], rotation: [0.16, 0, 0] },
+          // Iconic flared Cobra hood
+          { geometry: new THREE.BoxGeometry(0.68, 0.58, 0.12), color: primary, position: [0, 0.92, 0.22], rotation: [0.12, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.5, 0.36, 0.14), color: accent, position: [0, 0.94, 0.25], rotation: [0.12, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.24, 0.22, 0.16), color: scaleDark, position: [0, 0.94, 0.25], rotation: [0.12, 0, 0] },
+          // Angular venomous head & eyes
+          { geometry: new THREE.BoxGeometry(0.28, 0.2, 0.38), color: scaleDark, position: [0, 1.16, 0.38] },
+          { geometry: new THREE.BoxGeometry(0.06, 0.05, 0.05), color: 0xfacc15, position: [-0.13, 1.2, 0.48] },
+          { geometry: new THREE.BoxGeometry(0.06, 0.05, 0.05), color: 0xfacc15, position: [0.13, 1.2, 0.48] },
+          // Crimson forked tongue
+          { geometry: new THREE.BoxGeometry(0.04, 0.02, 0.22), color: 0xef4444, position: [0, 1.12, 0.64] },
+        ]);
+        const tail = mergeColoredParts([
+          { geometry: new THREE.ConeGeometry(0.16, 1.15, 5), color: scaleDark, position: [0, 0.12, -0.58], rotation: [-Math.PI / 2 + 0.06, 0, 0] },
+          { geometry: new THREE.ConeGeometry(0.11, 0.75, 5), color: accent, position: [0.16, 0.1, -1.25], rotation: [-Math.PI / 2, 0.28, 0] },
+        ]);
+        return {
+          body,
+          tail,
+          tailPos: [0, 0.04, -0.35],
+          hpBarHeight: 1.85,
+        };
+      }
+
+      case 'rhino': {
+        const stoneDark = 0x474e57;
+        const hornIvory = 0xe7dfd1;
+        const body = mergeColoredParts([
+          // Massive armored stone torso
+          { geometry: new THREE.BoxGeometry(1.12, 0.92, 1.72), color: primary, position: [0, 0.96, 0] },
+          // Overlapping stone carapace plates on shoulders & rump
+          { geometry: new THREE.BoxGeometry(1.22, 0.72, 0.64), color: accent, position: [0, 1.08, 0.42] },
+          { geometry: new THREE.BoxGeometry(1.18, 0.64, 0.56), color: stoneDark, position: [0, 1.02, -0.45] },
+          // Heavy armored head & double stone nasal horns
+          { geometry: new THREE.BoxGeometry(0.64, 0.58, 0.76), color: primary, position: [0, 0.94, 1.1] },
+          { geometry: new THREE.ConeGeometry(0.15, 0.66, 5), color: hornIvory, position: [0, 1.38, 1.46], rotation: [0.35, 0, 0] },
+          { geometry: new THREE.ConeGeometry(0.11, 0.38, 5), color: hornIvory, position: [0, 1.32, 1.16], rotation: [0.18, 0, 0] },
+          // Glowing amber eyes & thick ears
+          { geometry: new THREE.BoxGeometry(0.07, 0.06, 0.06), color: 0xf59e0b, position: [-0.3, 1.04, 1.24] },
+          { geometry: new THREE.BoxGeometry(0.07, 0.06, 0.06), color: 0xf59e0b, position: [0.3, 1.04, 1.24] },
+          { geometry: new THREE.BoxGeometry(0.16, 0.22, 0.1), color: stoneDark, position: [-0.28, 1.32, 0.84], rotation: [0, 0, 0.25] },
+          { geometry: new THREE.BoxGeometry(0.16, 0.22, 0.1), color: stoneDark, position: [0.28, 1.32, 0.84], rotation: [0, 0, -0.25] },
+        ]);
+        const limb = mergeColoredParts([
+          { geometry: new THREE.CylinderGeometry(0.2, 0.24, 0.68, 6), color: stoneDark, position: [0, -0.34, 0] },
+        ]);
+        return {
+          body,
+          limb,
+          limbOffsets: [
+            [-0.44, 0.68, 0.56],
+            [0.44, 0.68, 0.56],
+            [-0.44, 0.68, -0.56],
+            [0.44, 0.68, -0.56],
+          ],
+          hpBarHeight: 2.2,
+        };
+      }
+
+      case 'boss_alpha_bear': {
+        const boneWhite = 0xebe3d0;
+        const body = mergeColoredParts([
+          // Massive dark purplish-charcoal torso
+          { geometry: new THREE.BoxGeometry(1.06, 0.9, 1.62), color: primary, position: [0, 0.96, 0] },
+          // Hulking shoulders + jagged dorsal bone spikes
+          { geometry: new THREE.DodecahedronGeometry(0.62, 0), color: primary, position: [0, 1.24, 0.44], scale: [1.1, 0.86, 1.0] },
+          { geometry: new THREE.ConeGeometry(0.14, 0.52, 5), color: boneWhite, position: [-0.42, 1.56, 0.42], rotation: [0.1, 0, 0.45] },
+          { geometry: new THREE.ConeGeometry(0.14, 0.52, 5), color: boneWhite, position: [0.42, 1.56, 0.42], rotation: [0.1, 0, -0.45] },
+          { geometry: new THREE.ConeGeometry(0.13, 0.48, 5), color: boneWhite, position: [0, 1.64, 0.22], rotation: [-0.2, 0, 0] },
+          { geometry: new THREE.ConeGeometry(0.12, 0.42, 5), color: boneWhite, position: [0, 1.52, -0.22], rotation: [-0.35, 0, 0] },
+          // Fierce boss head + glowing orange-red eyes
+          { geometry: new THREE.DodecahedronGeometry(0.42, 0), color: primary, position: [0, 1.2, 1.0] },
+          { geometry: new THREE.BoxGeometry(0.32, 0.24, 0.32), color: 0x4f3559, position: [0, 1.1, 1.32] },
+          { geometry: new THREE.BoxGeometry(0.09, 0.08, 0.07), color: accent, position: [-0.2, 1.28, 1.26] },
+          { geometry: new THREE.BoxGeometry(0.09, 0.08, 0.07), color: accent, position: [0.2, 1.28, 1.26] },
+          { geometry: new THREE.DodecahedronGeometry(0.13, 0), color: primary, position: [-0.28, 1.52, 0.94] },
+          { geometry: new THREE.DodecahedronGeometry(0.13, 0), color: primary, position: [0.28, 1.52, 0.94] },
+        ]);
+        const limb = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.34, 0.72, 0.36), color: primary, position: [0, -0.36, 0] },
+          { geometry: new THREE.BoxGeometry(0.36, 0.16, 0.42), color: 0x221528, position: [0, -0.66, 0.06] },
+        ]);
+        return {
+          body,
+          limb,
+          limbOffsets: [
+            [-0.4, 0.72, 0.54],
+            [0.4, 0.72, 0.54],
+            [-0.4, 0.72, -0.54],
+            [0.4, 0.72, -0.54],
+          ],
+          hpBarHeight: 2.25,
+        };
+      }
+
+      case 'boss_emperor_scorpion': {
+        const obsidian = 0x120e1a;
+        const neonPurple = accent;
+        const neonTip = 0xe879f9;
+        const body = mergeColoredParts([
+          // Layered obsidian carapace with glowing neon-purple crown bands
+          { geometry: new THREE.BoxGeometry(0.92, 0.38, 0.68), color: primary, position: [0, 0.46, 0.34] },
+          { geometry: new THREE.BoxGeometry(1.06, 0.44, 0.72), color: obsidian, position: [0, 0.52, -0.18] },
+          { geometry: new THREE.BoxGeometry(0.96, 0.12, 0.18), color: neonPurple, position: [0, 0.75, -0.18] },
+          { geometry: new THREE.BoxGeometry(0.78, 0.36, 0.56), color: primary, position: [0, 0.46, -0.7] },
+          { geometry: new THREE.BoxGeometry(0.68, 0.1, 0.14), color: neonPurple, position: [0, 0.65, -0.7] },
+          // Glowing neon-purple eyes
+          { geometry: new THREE.BoxGeometry(0.1, 0.08, 0.07), color: neonTip, position: [-0.24, 0.6, 0.68] },
+          { geometry: new THREE.BoxGeometry(0.1, 0.08, 0.07), color: neonTip, position: [0.24, 0.6, 0.68] },
+        ]);
+        const tail = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.36, 0.32, 0.46), color: obsidian, position: [0, 0.18, -0.2], rotation: [0.45, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.3, 0.52, 0.3), color: primary, position: [0, 0.6, -0.38], rotation: [0.22, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.26, 0.52, 0.26), color: neonPurple, position: [0, 1.08, -0.28], rotation: [-0.35, 0, 0] },
+          { geometry: new THREE.BoxGeometry(0.22, 0.48, 0.22), color: obsidian, position: [0, 1.46, 0.06], rotation: [-1.05, 0, 0] },
+          { geometry: new THREE.DodecahedronGeometry(0.24, 0), color: neonPurple, position: [0, 1.56, 0.42] },
+          { geometry: new THREE.ConeGeometry(0.1, 0.46, 5), color: neonTip, position: [0, 1.48, 0.74], rotation: [Math.PI / 2 + 0.35, 0, 0] },
+        ]);
+        const leftClaw = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.22, 0.18, 0.62), color: obsidian, position: [-0.16, 0, 0.28], rotation: [0, 0.42, 0] },
+          { geometry: new THREE.BoxGeometry(0.34, 0.26, 0.42), color: neonPurple, position: [-0.26, 0.02, 0.72], rotation: [0, -0.2, 0] },
+          { geometry: new THREE.ConeGeometry(0.11, 0.38, 4), color: obsidian, position: [-0.38, 0.02, 1.04], rotation: [Math.PI / 2, 0, -0.25] },
+          { geometry: new THREE.ConeGeometry(0.1, 0.34, 4), color: obsidian, position: [-0.12, 0.02, 1.02], rotation: [Math.PI / 2, 0, 0.28] },
+        ]);
+        const rightClaw = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.22, 0.18, 0.62), color: obsidian, position: [0.16, 0, 0.28], rotation: [0, -0.42, 0] },
+          { geometry: new THREE.BoxGeometry(0.34, 0.26, 0.42), color: neonPurple, position: [0.26, 0.02, 0.72], rotation: [0, 0.2, 0] },
+          { geometry: new THREE.ConeGeometry(0.11, 0.38, 4), color: obsidian, position: [0.38, 0.02, 1.04], rotation: [Math.PI / 2, 0, 0.25] },
+          { geometry: new THREE.ConeGeometry(0.1, 0.34, 4), color: obsidian, position: [0.12, 0.02, 1.02], rotation: [Math.PI / 2, 0, -0.28] },
+        ]);
+        const limb = mergeColoredParts([
+          { geometry: new THREE.BoxGeometry(0.12, 0.46, 0.12), color: obsidian, position: [0, -0.2, 0], rotation: [0, 0, 0.2] },
+        ]);
+        return {
+          body,
+          limb,
+          limbOffsets: [
+            [-0.56, 0.42, 0.3],
+            [0.56, 0.42, 0.3],
+            [-0.62, 0.42, -0.14],
+            [0.62, 0.42, -0.14],
+            [-0.56, 0.42, -0.56],
+            [0.56, 0.42, -0.56],
+          ],
+          tail,
+          tailPos: [0, 0.56, -0.88],
+          leftClaw,
+          rightClaw,
+          clawPos: [0.42, 0.46, 0.56],
+          hpBarHeight: 2.35,
         };
       }
 

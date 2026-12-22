@@ -13,6 +13,7 @@ export interface SaveSnapshot {
   maxHp: number;
   xp: number;
   activeDNAIds: AnimalId[];
+  apexDNAIds?: AnimalId[];
   survivalTime: number;
   killsCount: number;
   apexKills: number;
@@ -140,6 +141,15 @@ export class SaveManager {
       }
     }
 
+    const apexIds: AnimalId[] = [];
+    if (Array.isArray(obj.apexDNAIds)) {
+      for (const id of obj.apexDNAIds) {
+        if (typeof id === 'string' && uniqueIds.includes(id as AnimalId) && !apexIds.includes(id as AnimalId)) {
+          apexIds.push(id as AnimalId);
+        }
+      }
+    }
+
     return {
       version: 1,
       playerX: safeX,
@@ -148,6 +158,7 @@ export class SaveManager {
       maxHp,
       xp: Math.max(0, Math.round(xp)),
       activeDNAIds: uniqueIds,
+      apexDNAIds: apexIds,
       survivalTime: Math.max(0, survivalTime),
       killsCount: Math.max(0, Math.floor(killsCount)),
       apexKills: Math.max(0, Math.floor(apexKills)),

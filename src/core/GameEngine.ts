@@ -133,7 +133,7 @@ export class GameEngine {
     this.player = new Player(this.assets, this.collisions, this.events);
     this.scene.add(this.player.mesh);
 
-    this.entities = new EntityManager(this.scene, this.assets, this.collisions);
+    this.entities = new EntityManager(this.scene, this.assets, this.collisions, this.events);
     this.entities.populateInitialWildlife(this.player.position);
 
     this.animalAI = new AnimalAISystem(this.entities, this.collisions);
@@ -221,7 +221,7 @@ export class GameEngine {
       this.events.on('combat:animalDefeated', ({ animal }) => {
         if (this.mode !== 'playing') return;
         this.killsCount += 1;
-        if (animal.tier === 3) {
+        if (animal.isBoss || animal.tier === 3) {
           this.apexKills += 1;
         }
       }),
@@ -361,8 +361,8 @@ export class GameEngine {
     this.leaderboardPanel.hideLeaderboard();
 
     this.combat.resetForNewRun();
-    // Restore mutations first so maxHp, chimera rig, and cameraRig.scaleFactor match saved run
-    this.mutations.restoreFromIds(snap.activeDNAIds);
+    // Restore mutations & Apex upgrades first so maxHp, chimera rig, and cameraRig.scaleFactor match saved run
+    this.mutations.restoreFromIds(snap.activeDNAIds, snap.apexDNAIds ?? []);
     this.player.restoreState(snap.playerX, snap.playerZ, snap.hp, snap.xp);
     this.entities.calmAllAnimals();
     this.cameraRig.snapToTarget(this.player.position);
@@ -470,6 +470,7 @@ export class GameEngine {
       maxHp: this.player.maxHp,
       xp: this.player.xp,
       activeDNAIds: this.mutations.getActiveDNA().map((d) => d.id),
+      apexDNAIds: this.mutations.getApexDNAIds(),
       survivalTime: this.survivalTime,
       killsCount: this.killsCount,
       apexKills: this.apexKills,
@@ -548,8 +549,11 @@ export class GameEngine {
       }
 
       this.player.update(simDt, this.moveBuffer, cameraYaw);
-      this.animalAI.update(simDt, this.player, (animal) =>
-        this.combat.handleAnimalAttackPlayer(animal),
+      this.animalAI.update(
+        simDt,
+        this.player,
+        (animal) => this.combat.handleAnimalAttackPlayer(animal),
+        (boss, cx, cz, r) => this.combat.handleBossAoeDetonate(boss, cx, cz, r),
       );
       this.entities.update(simDt, this.player.position, this.cameraRig.camera.quaternion);
       this.world.update(simDt, this.elapsedSeconds);
@@ -560,6 +564,9 @@ export class GameEngine {
 
     this.renderer.render(this.scene, this.cameraRig.camera);
     this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
+    this.hud.updateBossBar(
+      this.mode === 'playing' ? this.entities.findNearbyBoss(this.player.position, 28) : null,
+    );
     this.hud.updateMinimap(
       dt,
       this.player.position,

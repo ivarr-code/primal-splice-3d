@@ -38,6 +38,8 @@ export class Player {
   armor = 0;
   critChance = 0.05;
   dotDurationMult = 1.0;
+  dotDamageMult = 1.0;
+  knockbackResistance = 0;
   isDead = false;
 
   private readonly rig: PlayerRigParts;
@@ -124,6 +126,8 @@ export class Player {
     this.armor = stats.armor;
     this.critChance = stats.critChance;
     this.dotDurationMult = stats.dotDurationMult;
+    this.dotDamageMult = stats.dotDamageMult;
+    this.knockbackResistance = stats.knockbackResistance;
 
     if (!this.isDead) {
       // Preserve HP ratio & grant bonus HP when Max HP grows
@@ -235,7 +239,7 @@ export class Player {
     this.hitFlashTimer = 0.16;
     this.timeSinceCombat = 0;
 
-    const kbScale = this.shellGuardTimer > 0 ? 0.35 : 1.0;
+    const kbScale = (this.shellGuardTimer > 0 ? 0.35 : 1.0) * (1 - this.knockbackResistance);
     this.knockbackVel.x += dirX * knockbackForce * kbScale;
     this.knockbackVel.y += dirZ * knockbackForce * kbScale;
 
@@ -547,6 +551,11 @@ export class Player {
     if (this.chimeraHandles.scorpionTail) {
       const whip = this.tailWhipTimer > 0 ? Math.sin((this.tailWhipTimer / 0.28) * Math.PI) * 0.92 : 0;
       this.chimeraHandles.scorpionTail.rotation.x = whip + Math.sin(this.idleCycle * 1.1) * 0.08;
+    }
+
+    if (this.chimeraHandles.cobraTail) {
+      const swayAmp = 0.14 + moveRatio * 0.28;
+      this.chimeraHandles.cobraTail.rotation.y = Math.sin(this.idleCycle * 2.2) * swayAmp;
     }
 
     if (this.chimeraHandles.shellGuardAura && this.chimeraHandles.shellGuardAura.visible) {

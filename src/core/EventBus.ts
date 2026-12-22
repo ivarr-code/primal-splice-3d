@@ -16,6 +16,8 @@ export interface ComputedPlayerStats {
   readonly armor: number;
   readonly critChance: number;
   readonly dotDurationMult: number;
+  readonly dotDamageMult: number;
+  readonly knockbackResistance: number;
 }
 
 export interface SkillSlotHudState {
@@ -42,6 +44,7 @@ export interface GameEventMap {
     filledCount: number;
     maxSlots: number;
     slots: readonly (AnimalData | null)[];
+    apexIds: ReadonlySet<string>;
   };
   'player:died': Record<string, never>;
   'player:respawned': Record<string, never>;
@@ -52,6 +55,14 @@ export interface GameEventMap {
   'combat:animalDefeated': {
     animal: AnimalData;
     position: WorldPoint;
+  };
+  'combat:bossDefeated': {
+    boss: AnimalData;
+    position: WorldPoint;
+  };
+  'combat:bossAoe': {
+    bossId: string;
+    aoeType: 'ground_slam' | 'venom_nova';
   };
   'combat:damage': {
     target: 'player' | 'animal';
@@ -64,6 +75,7 @@ export interface GameEventMap {
   };
   'hud:orbPrompt': {
     animal: AnimalData | null;
+    isApex?: boolean;
   };
   'hud:toast': {
     message: string;
@@ -88,7 +100,9 @@ export interface GameEventMap {
   };
   'mutation:purgeRequired': {
     incoming: AnimalData;
+    incomingIsApex: boolean;
     activeDNA: readonly AnimalData[];
+    apexIds: ReadonlySet<string>;
     currentPowerScore: number;
     previewReplace: (replaceIndex: number) => {
       newPowerScore: number;
@@ -111,6 +125,7 @@ export interface GameEventMap {
   };
   DNA_COLLECTED: {
     animal: AnimalData;
+    isApex: boolean;
     position: WorldPoint;
   };
 }

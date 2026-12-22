@@ -49,7 +49,11 @@ export class AudioSystem {
           this.playHitImpact(kind === 'crit' || kind === 'skill');
         }
       }),
-      this.events.on('combat:animalDefeated', () => this.playOrbDropChime()),
+      this.events.on('combat:animalDefeated', ({ animal }) => {
+        if (!animal.isBoss) this.playOrbDropChime();
+      }),
+      this.events.on('combat:bossDefeated', () => this.playBossVictoryFanfare()),
+      this.events.on('combat:bossAoe', ({ aoeType }) => this.playBossAoeSlam(aoeType)),
       this.events.on('mutation:spliced', ({ synergyCount, isPurge }) => {
         if (isPurge) {
           this.playPurgeConfirm(synergyCount > 0);
@@ -356,10 +360,22 @@ export class AudioSystem {
         this.playNoiseBurst(0.18, 600, 2200, 0.22, 'bandpass');
         this.playTone('sine', 300, 740, 0.16, 0.16);
         break;
+      case 'boar':
       case 'deer':
-        // Heavy horn charge rumble + whoosh
+        // Heavy horn/tusk charge rumble + whoosh
         this.playNoiseBurst(0.22, 420, 1200, 0.24, 'bandpass');
-        this.playTone('triangle', 180, 310, 0.2, 0.22);
+        this.playTone('triangle', 165, 290, 0.2, 0.24);
+        break;
+      case 'cobra':
+        // Venom Spit ranged acid hiss + resonant pop
+        this.playNoiseBurst(0.16, 3400, 900, 0.24, 'bandpass');
+        this.playTone('sine', 780, 310, 0.14, 0.18, 0.01);
+        this.playTone('triangle', 520, 960, 0.09, 0.12, 0.06);
+        break;
+      case 'rhino':
+        // Quake Stomp deep heavy earth slam
+        this.playTone('sine', 120, 36, 0.34, 0.42);
+        this.playNoiseBurst(0.24, 650, 120, 0.3, 'lowpass');
         break;
       case 'turtle':
         // Resonant armored shield shimmer
@@ -378,6 +394,25 @@ export class AudioSystem {
         this.playNoiseBurst(0.14, 3200, 950, 0.22, 'highpass');
         break;
     }
+  }
+
+  private playBossAoeSlam(aoeType: 'ground_slam' | 'venom_nova'): void {
+    if (!this.canPlay()) return;
+    // Deep sub-bass impact thump
+    this.playTone('sine', aoeType === 'ground_slam' ? 105 : 130, 28, 0.42, 0.46);
+    this.playNoiseBurst(0.32, aoeType === 'ground_slam' ? 520 : 1900, 95, 0.34, 'lowpass');
+    if (aoeType === 'venom_nova') {
+      this.playTone('sawtooth', 420, 145, 0.3, 0.16, 0.03);
+    }
+  }
+
+  private playBossVictoryFanfare(): void {
+    if (!this.canPlay()) return;
+    const notes = [392.0, 523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < notes.length; i++) {
+      this.playTone('triangle', notes[i], notes[i] * 1.005, 0.38, 0.22, i * 0.08);
+    }
+    this.playTone('sine', 196.0, 261.63, 0.65, 0.24, 0.08);
   }
 
   private playDefeatTone(): void {

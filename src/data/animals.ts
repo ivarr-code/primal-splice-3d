@@ -1,15 +1,24 @@
 import type { SocketName } from '../core/AssetFactory';
 
-export type AnimalId =
+export type SpeciesId =
   | 'rabbit'
   | 'deer'
   | 'wolf'
+  | 'boar'
   | 'turtle'
   | 'eagle'
   | 'bear'
-  | 'scorpion';
+  | 'cobra'
+  | 'scorpion'
+  | 'rhino';
+
+export type BossId = 'boss_alpha_bear' | 'boss_emperor_scorpion';
+
+export type AnimalId = SpeciesId | BossId;
 
 export type AnimalBehavior = 'flee' | 'retaliate' | 'aggressive';
+
+export type BossAoeType = 'ground_slam' | 'venom_nova';
 
 export interface AnimalStatBonuses {
   readonly maxHpFlat?: number;
@@ -20,7 +29,7 @@ export interface AnimalStatBonuses {
 }
 
 export interface AnimalSkillDef {
-  readonly id: AnimalId;
+  readonly id: SpeciesId;
   readonly name: string;
   readonly shortLabel: string;
   readonly description: string;
@@ -55,13 +64,24 @@ export interface AnimalData {
   readonly skillName: string;
   readonly skill: AnimalSkillDef;
   readonly iconCode: string;
+  /** Biome Boss fields */
+  readonly isBoss?: boolean;
+  readonly dnaSpeciesId?: SpeciesId;
+  readonly bossScale?: number;
+  readonly bossAoeType?: BossAoeType;
+  readonly bossAoeCooldown?: number;
+  readonly bossAoeTelegraph?: number;
+  readonly bossAoeRadius?: number;
+  readonly bossThemeColor?: number;
 }
 
 export type SynergyId =
   | 'sky_hunter'
   | 'armored_juggernaut'
   | 'venom_stalker'
-  | 'apex_chimera';
+  | 'apex_chimera'
+  | 'colossus_hide'
+  | 'toxic_fang';
 
 export interface SynergyDef {
   readonly id: SynergyId;
@@ -92,7 +112,7 @@ export const ANIMALS: readonly AnimalData[] = [
     xpReward: 12,
     spawnMinRadius: 14,
     spawnMaxRadius: 43,
-    populationTarget: 6,
+    populationTarget: 5,
     hoverHeight: 0,
     powerValue: 120,
     synergyTags: ['agile', 'stalker'],
@@ -127,7 +147,7 @@ export const ANIMALS: readonly AnimalData[] = [
     xpReward: 22,
     spawnMinRadius: 16,
     spawnMaxRadius: 44,
-    populationTarget: 5,
+    populationTarget: 4,
     hoverHeight: 0,
     powerValue: 145,
     synergyTags: ['charger', 'agile'],
@@ -142,6 +162,41 @@ export const ANIMALS: readonly AnimalData[] = [
       cooldown: 5.5,
     },
     iconCode: 'RS',
+  },
+  {
+    id: 'boar',
+    name: 'Babi Hutan',
+    tier: 1,
+    biomeZone: 1,
+    behavior: 'retaliate',
+    socket: 'socket_head',
+    maxHp: 75,
+    attack: 13,
+    speed: 8.4,
+    detectRadius: 12,
+    attackRange: 2.0,
+    attackCooldown: 1.45,
+    collisionRadius: 0.65,
+    color: 0x6b4b38,
+    accentColor: 0xe8dcc4,
+    xpReward: 28,
+    spawnMinRadius: 28,
+    spawnMaxRadius: 62,
+    populationTarget: 4,
+    hoverHeight: 0,
+    powerValue: 160,
+    synergyTags: ['charger', 'heavy'],
+    statBonuses: { maxHpFlat: 25, attackPct: 0.15 },
+    statSummary: 'HP +25 • ATK +15%',
+    skillName: 'Tusk Rush',
+    skill: {
+      id: 'boar',
+      name: 'Tusk Rush',
+      shortLabel: 'Rush',
+      description: 'Seruduk pendek + stun musuh 1 detik',
+      cooldown: 5.5,
+    },
+    iconCode: 'BH',
   },
   {
     id: 'wolf',
@@ -162,7 +217,7 @@ export const ANIMALS: readonly AnimalData[] = [
     xpReward: 32,
     spawnMinRadius: 46,
     spawnMaxRadius: 68,
-    populationTarget: 5,
+    populationTarget: 4,
     hoverHeight: 0,
     powerValue: 170,
     synergyTags: ['hunter', 'stalker'],
@@ -197,10 +252,10 @@ export const ANIMALS: readonly AnimalData[] = [
     xpReward: 48,
     spawnMinRadius: 49,
     spawnMaxRadius: 85,
-    populationTarget: 4,
+    populationTarget: 3,
     hoverHeight: 0,
     powerValue: 265,
-    synergyTags: ['armored', 'juggernaut'],
+    synergyTags: ['armored', 'juggernaut', 'colossus'],
     statBonuses: { maxHpFlat: 55, armorPct: 0.3 },
     statSummary: 'HP +55 • Armor +30%',
     skillName: 'Shell Guard',
@@ -249,6 +304,41 @@ export const ANIMALS: readonly AnimalData[] = [
     iconCode: 'EL',
   },
   {
+    id: 'cobra',
+    name: 'Ular Kobra',
+    tier: 2,
+    biomeZone: 2,
+    behavior: 'aggressive',
+    socket: 'socket_tail',
+    maxHp: 85,
+    attack: 18,
+    speed: 8.8,
+    detectRadius: 14,
+    attackRange: 2.25,
+    attackCooldown: 1.35,
+    collisionRadius: 0.56,
+    color: 0x265c3a,
+    accentColor: 0x84cc16,
+    xpReward: 58,
+    spawnMinRadius: 68,
+    spawnMaxRadius: 112,
+    populationTarget: 4,
+    hoverHeight: 0,
+    powerValue: 295,
+    synergyTags: ['venom', 'toxic'],
+    statBonuses: { speedPct: 0.15, critChance: 0.15 },
+    statSummary: 'Speed +15% • Crit +15%',
+    skillName: 'Venom Spit',
+    skill: {
+      id: 'cobra',
+      name: 'Venom Spit',
+      shortLabel: 'Spit',
+      description: 'Proyektil racun ke arah kamera + ledakan Poison DoT',
+      cooldown: 4.8,
+    },
+    iconCode: 'KB',
+  },
+  {
     id: 'bear',
     name: 'Beruang Grizzly',
     tier: 2,
@@ -284,6 +374,41 @@ export const ANIMALS: readonly AnimalData[] = [
     iconCode: 'BR',
   },
   {
+    id: 'rhino',
+    name: 'Badak Batu',
+    tier: 3,
+    biomeZone: 3,
+    behavior: 'retaliate',
+    socket: 'socket_body',
+    maxHp: 215,
+    attack: 25,
+    speed: 7.0,
+    detectRadius: 13.5,
+    attackRange: 2.55,
+    attackCooldown: 1.75,
+    collisionRadius: 1.02,
+    color: 0x6d747d,
+    accentColor: 0xb0b8c2,
+    xpReward: 110,
+    spawnMinRadius: 92,
+    spawnMaxRadius: 118,
+    populationTarget: 3,
+    hoverHeight: 0,
+    powerValue: 470,
+    synergyTags: ['armored', 'colossus', 'heavy'],
+    statBonuses: { maxHpFlat: 80, armorPct: 0.35 },
+    statSummary: 'HP +80 • Armor +35%',
+    skillName: 'Quake Stomp',
+    skill: {
+      id: 'rhino',
+      name: 'Quake Stomp',
+      shortLabel: 'Quake',
+      description: 'Hentakan tanah AoE berat + knockback melingkar',
+      cooldown: 7.5,
+    },
+    iconCode: 'BD',
+  },
+  {
     id: 'scorpion',
     name: 'Kalajengking Apex',
     tier: 3,
@@ -305,7 +430,7 @@ export const ANIMALS: readonly AnimalData[] = [
     populationTarget: 3,
     hoverHeight: 0,
     powerValue: 490,
-    synergyTags: ['venom', 'apex'],
+    synergyTags: ['venom', 'toxic', 'apex'],
     statBonuses: { attackPct: 0.6, critChance: 0.15 },
     statSummary: 'ATK +60% • Crit +15%',
     skillName: 'Apex Sting',
@@ -317,6 +442,95 @@ export const ANIMALS: readonly AnimalData[] = [
       cooldown: 6.0,
     },
     iconCode: 'KJ',
+  },
+] as const;
+
+export const BOSS_ANIMALS: readonly AnimalData[] = [
+  {
+    id: 'boss_alpha_bear',
+    name: 'Alpha Grizzly',
+    tier: 3,
+    biomeZone: 2,
+    behavior: 'aggressive',
+    socket: 'socket_arms',
+    maxHp: 600,
+    attack: 34,
+    speed: 7.2,
+    detectRadius: 22,
+    attackRange: 3.4,
+    attackCooldown: 1.65,
+    collisionRadius: 1.72,
+    color: 0x35223b,
+    accentColor: 0xff6b2b,
+    xpReward: 260,
+    spawnMinRadius: 72,
+    spawnMaxRadius: 86,
+    populationTarget: 1,
+    hoverHeight: 0,
+    powerValue: 670,
+    synergyTags: ['boss', 'heavy'],
+    statBonuses: { attackPct: 0.45, maxHpFlat: 30 },
+    statSummary: 'Apex Bear DNA (+20% & +350 PWR)',
+    skillName: 'Grizzly Cleave',
+    skill: {
+      id: 'bear',
+      name: 'Grizzly Cleave',
+      shortLabel: 'Cleave',
+      description: 'Tebasan cakar area lebar + knockback kuat',
+      cooldown: 6.5,
+    },
+    iconCode: 'AB',
+    isBoss: true,
+    dnaSpeciesId: 'bear',
+    bossScale: 2.1,
+    bossAoeType: 'ground_slam',
+    bossAoeCooldown: 7.0,
+    bossAoeTelegraph: 0.85,
+    bossAoeRadius: 6.6,
+    bossThemeColor: 0xf97316,
+  },
+  {
+    id: 'boss_emperor_scorpion',
+    name: 'Emperor Scorpion',
+    tier: 3,
+    biomeZone: 3,
+    behavior: 'aggressive',
+    socket: 'socket_tail',
+    maxHp: 880,
+    attack: 40,
+    speed: 7.8,
+    detectRadius: 24,
+    attackRange: 3.8,
+    attackCooldown: 1.55,
+    collisionRadius: 1.85,
+    color: 0x1b1526,
+    accentColor: 0xc026d3,
+    xpReward: 380,
+    spawnMinRadius: 100,
+    spawnMaxRadius: 116,
+    populationTarget: 1,
+    hoverHeight: 0,
+    powerValue: 840,
+    synergyTags: ['boss', 'venom', 'apex'],
+    statBonuses: { attackPct: 0.6, critChance: 0.15 },
+    statSummary: 'Apex Scorpion DNA (+20% & +350 PWR)',
+    skillName: 'Apex Sting',
+    skill: {
+      id: 'scorpion',
+      name: 'Apex Sting',
+      shortLabel: 'Sting',
+      description: 'Tusukan sengat jarak menengah + Poison DoT kuat',
+      cooldown: 6.0,
+    },
+    iconCode: 'ES',
+    isBoss: true,
+    dnaSpeciesId: 'scorpion',
+    bossScale: 2.2,
+    bossAoeType: 'venom_nova',
+    bossAoeCooldown: 8.0,
+    bossAoeTelegraph: 0.9,
+    bossAoeRadius: 7.2,
+    bossThemeColor: 0xa855f7,
   },
 ] as const;
 
@@ -346,6 +560,22 @@ export const SYNERGIES: readonly SynergyDef[] = [
     check: (ids) => ids.has('scorpion') && (ids.has('wolf') || ids.has('rabbit')),
   },
   {
+    id: 'colossus_hide',
+    name: 'Colossus Hide',
+    description: 'Armor +25% & Tahan Knockback 70%',
+    accentColor: '#94a3b8',
+    powerBonus: 210,
+    check: (ids) => ids.has('rhino') && ids.has('turtle'),
+  },
+  {
+    id: 'toxic_fang',
+    name: 'Toxic Fang',
+    description: 'Damage Racun DoT +40% & Attack +15%',
+    accentColor: '#84cc16',
+    powerBonus: 220,
+    check: (ids) => ids.has('cobra') && ids.has('scorpion'),
+  },
+  {
     id: 'apex_chimera',
     name: 'Apex Chimera',
     description: 'Semua Stat +15%',
@@ -355,7 +585,10 @@ export const SYNERGIES: readonly SynergyDef[] = [
   },
 ] as const;
 
-export const ANIMAL_BY_ID: Readonly<Record<AnimalId, AnimalData>> = ANIMALS.reduce(
+export const ANIMAL_BY_ID: Readonly<Record<AnimalId, AnimalData>> = [
+  ...ANIMALS,
+  ...BOSS_ANIMALS,
+].reduce(
   (acc, animal) => {
     acc[animal.id] = animal;
     return acc;

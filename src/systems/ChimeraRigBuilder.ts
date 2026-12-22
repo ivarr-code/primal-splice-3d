@@ -6,6 +6,7 @@ export interface ChimeraAnimHandles {
   eagleWings?: [THREE.Group, THREE.Group];
   bearArms?: [THREE.Group, THREE.Group];
   scorpionTail?: THREE.Group;
+  cobraTail?: THREE.Group;
   shellGuardAura?: THREE.Mesh;
 }
 
@@ -38,13 +39,25 @@ export class ChimeraRigBuilder {
     const hasRabbit = activeSet.has('rabbit');
     const hasDeer = activeSet.has('deer');
     const hasWolf = activeSet.has('wolf');
+    const hasBoar = activeSet.has('boar');
     const hasTurtle = activeSet.has('turtle');
     const hasEagle = activeSet.has('eagle');
     const hasBear = activeSet.has('bear');
+    const hasCobra = activeSet.has('cobra');
+    const hasRhino = activeSet.has('rhino');
     const hasScorpion = activeSet.has('scorpion');
 
     if (hasRabbit) {
-      this.attachRabbitBody(sockets.socket_body, hasScorpion, hasDeer || hasWolf);
+      this.attachRabbitBody(
+        sockets.socket_body,
+        hasScorpion || hasCobra,
+        hasDeer || hasWolf || hasBoar,
+        hasRhino,
+      );
+    }
+
+    if (hasRhino) {
+      this.attachRhinoBody(sockets.socket_body, hasRabbit);
     }
 
     if (hasWolf) {
@@ -53,6 +66,10 @@ export class ChimeraRigBuilder {
 
     if (hasDeer) {
       this.attachDeerAntlers(sockets.socket_head, hasWolf);
+    }
+
+    if (hasBoar) {
+      this.attachBoarTusks(sockets.socket_head, hasWolf);
     }
 
     if (hasTurtle) {
@@ -70,6 +87,10 @@ export class ChimeraRigBuilder {
 
     if (hasScorpion) {
       handles.scorpionTail = this.attachScorpionTail(sockets.socket_tail, hasTurtle);
+    }
+
+    if (hasCobra) {
+      handles.cobraTail = this.attachCobraTail(sockets.socket_tail, hasScorpion);
     }
 
     return handles;
@@ -152,8 +173,9 @@ export class ChimeraRigBuilder {
    */
   private attachRabbitBody(
     socket: THREE.Group,
-    hasScorpionTail: boolean,
+    hasTailMutation: boolean,
     hasHeadMutation: boolean,
+    hasRhinoArmor: boolean,
   ): void {
     const group = new THREE.Group();
     group.name = 'chimera_rabbit_body';
@@ -162,34 +184,106 @@ export class ChimeraRigBuilder {
     const furLight = this.createMat(0xfaf5ec, { roughness: 0.88 });
     const innerPink = this.createMat(0xe8a5ad, { roughness: 0.78 });
 
-    // Bright fur chest crest & shoulder tufts
-    group.add(
-      this.makeMesh(new THREE.BoxGeometry(0.46, 0.44, 0.39), furLight, [0, 0.04, 0.02]),
-      this.makeMesh(new THREE.DodecahedronGeometry(0.18, 0), furMain, [-0.26, 0.24, 0.02], [0, 0, 0.2], [1, 0.75, 0.9]),
-      this.makeMesh(new THREE.DodecahedronGeometry(0.18, 0), furMain, [0.26, 0.24, 0.02], [0, 0, -0.2], [1, 0.75, 0.9]),
-    );
+    // Skip chest fur tufts if Rhino stone armor plates occupy the upper chest/shoulders
+    if (!hasRhinoArmor) {
+      group.add(
+        this.makeMesh(new THREE.BoxGeometry(0.46, 0.44, 0.39), furLight, [0, 0.04, 0.02]),
+        this.makeMesh(new THREE.DodecahedronGeometry(0.18, 0), furMain, [-0.26, 0.24, 0.02], [0, 0, 0.2], [1, 0.75, 0.9]),
+        this.makeMesh(new THREE.DodecahedronGeometry(0.18, 0), furMain, [0.26, 0.24, 0.02], [0, 0, -0.2], [1, 0.75, 0.9]),
+      );
+    }
 
-    // Muscular agile hind-leg haunches around lower hips
+    // Muscular agile hind-leg haunches around lower hips (preserved even with Rhino armor!)
     group.add(
       this.makeMesh(new THREE.DodecahedronGeometry(0.24, 0), furMain, [-0.25, -0.44, -0.05], [0.2, 0, 0.15], [0.85, 1.15, 1.1]),
       this.makeMesh(new THREE.DodecahedronGeometry(0.24, 0), furMain, [0.25, -0.44, -0.05], [0.2, 0, -0.15], [0.85, 1.15, 1.1]),
     );
 
-    // Fluffy cotton tail (tucked slightly lower if scorpion tail is also active)
-    const tailY = hasScorpionTail ? -0.42 : -0.28;
+    // Fluffy cotton tail (tucked slightly lower if another tail mutation is active)
+    const tailY = hasTailMutation ? -0.42 : -0.28;
     group.add(
       this.makeMesh(new THREE.IcosahedronGeometry(0.2, 0), furLight, [0, tailY, -0.27]),
     );
 
     // Swept-back tall rabbit ears rising cleanly from the upper nape/hood
-    const earZ = hasHeadMutation ? -0.16 : -0.06;
-    const earTiltX = hasHeadMutation ? -0.48 : -0.26;
-    const earSpread = hasHeadMutation ? 0.18 : 0.12;
+    const earZ = hasHeadMutation ? -0.18 : -0.06;
+    const earTiltX = hasHeadMutation ? -0.52 : -0.26;
+    const earSpread = hasHeadMutation ? 0.19 : 0.12;
     group.add(
       this.makeMesh(new THREE.BoxGeometry(0.1, 0.56, 0.08), furMain, [-earSpread, 0.88, earZ], [earTiltX, 0, 0.22]),
       this.makeMesh(new THREE.BoxGeometry(0.05, 0.42, 0.04), innerPink, [-earSpread, 0.88, earZ + 0.03], [earTiltX, 0, 0.22], [1, 1, 1], false),
       this.makeMesh(new THREE.BoxGeometry(0.1, 0.56, 0.08), furMain, [earSpread, 0.88, earZ], [earTiltX, 0, -0.22]),
       this.makeMesh(new THREE.BoxGeometry(0.05, 0.42, 0.04), innerPink, [earSpread, 0.88, earZ + 0.03], [earTiltX, 0, -0.22], [1, 1, 1], false),
+    );
+
+    socket.add(group);
+  }
+
+  /**
+   * Badak Batu (socket_body): heavy gray stone armor plates across chest & shoulders
+   * with twin curved shoulder horns. Combines cleanly with Rabbit hind-legs when both active.
+   */
+  private attachRhinoBody(socket: THREE.Group, hasRabbit: boolean): void {
+    const group = new THREE.Group();
+    group.name = 'chimera_rhino_body';
+
+    const stoneMain = this.createMat(0x6d747d, { roughness: 0.9 });
+    const stonePlate = this.createMat(0x9ca3af, { roughness: 0.86 });
+    const hornIvory = this.createMat(0xebe3d0, { roughness: 0.55 });
+
+    // Thick layered stone chest breastplate & upper back collar
+    group.add(
+      this.makeMesh(new THREE.BoxGeometry(0.68, 0.52, 0.44), stoneMain, [0, 0.06, 0.02]),
+      this.makeMesh(new THREE.BoxGeometry(0.56, 0.36, 0.48), stonePlate, [0, 0.12, 0.04]),
+      // Heavy stone shoulder pauldrons
+      this.makeMesh(new THREE.DodecahedronGeometry(0.24, 0), stonePlate, [-0.34, 0.28, 0.02], [0, 0, 0.2], [1.15, 0.85, 1.0]),
+      this.makeMesh(new THREE.DodecahedronGeometry(0.24, 0), stonePlate, [0.34, 0.28, 0.02], [0, 0, -0.2], [1.15, 0.85, 1.0]),
+      // Twin rhino ridge horns sprouting from upper shoulders
+      this.makeMesh(new THREE.ConeGeometry(0.09, 0.36, 5), hornIvory, [-0.36, 0.48, 0.1], [0.42, 0, 0.34]),
+      this.makeMesh(new THREE.ConeGeometry(0.09, 0.36, 5), hornIvory, [0.36, 0.48, 0.1], [0.42, 0, -0.34]),
+    );
+
+    // Lower hip belt plates (only if Rabbit hind-leg pads aren't occupying that space)
+    if (!hasRabbit) {
+      group.add(
+        this.makeMesh(new THREE.BoxGeometry(0.66, 0.2, 0.4), stoneMain, [0, -0.22, 0]),
+      );
+    }
+
+    socket.add(group);
+  }
+
+  /**
+   * Babi Hutan (socket_head): twin sharp upward-curving lower tusks + shaggy brown jaw bristles.
+   * Anti-clipping: mounted cleanly on the lower jaw flanks so they never collide with Wolf snout or Deer antlers.
+   */
+  private attachBoarTusks(socket: THREE.Group, hasWolf: boolean): void {
+    const group = new THREE.Group();
+    group.name = 'chimera_boar_tusks';
+
+    const tuskIvory = this.createMat(0xf4ead5, { roughness: 0.4 });
+    const jawFur = this.createMat(0x5c3e2c, { roughness: 0.88 });
+
+    const sideX = hasWolf ? 0.19 : 0.14;
+    const frontZ = hasWolf ? 0.34 : 0.22;
+    const baseY = -0.3;
+
+    group.add(
+      // Lower jaw cheek bristles
+      this.makeMesh(new THREE.BoxGeometry(0.32, 0.12, 0.18), jawFur, [0, baseY - 0.02, frontZ - 0.08]),
+      // Left & right sharp upward-curving tusks
+      this.makeMesh(
+        new THREE.ConeGeometry(0.048, 0.32, 5),
+        tuskIvory,
+        [-sideX, baseY + 0.08, frontZ],
+        [0.42, 0, 0.48],
+      ),
+      this.makeMesh(
+        new THREE.ConeGeometry(0.048, 0.32, 5),
+        tuskIvory,
+        [sideX, baseY + 0.08, frontZ],
+        [0.42, 0, -0.48],
+      ),
     );
 
     socket.add(group);
@@ -470,6 +564,31 @@ export class ChimeraRigBuilder {
         [0, 1.48, 0.52],
         [Math.PI / 2 + 0.35, 0, 0],
       ),
+    );
+
+    socket.add(pivot);
+    return pivot;
+  }
+
+  /**
+   * Ular Kobra (socket_tail): long green-black scaled serpent tail undulating behind the hips.
+   * Anti-clipping: when paired with Scorpion on socket_tail, trails lower & rearward so the
+   * Scorpion tail arches cleanly above it.
+   */
+  private attachCobraTail(socket: THREE.Group, hasScorpionTail: boolean): THREE.Group {
+    const pivot = new THREE.Group();
+    pivot.name = 'chimera_cobra_tail';
+    pivot.position.set(0, hasScorpionTail ? -0.22 : -0.1, hasScorpionTail ? -0.14 : -0.04);
+
+    const scaleGreen = this.createMat(0x265c3a, { roughness: 0.72 });
+    const scaleDark = this.createMat(0x143322, { roughness: 0.76 });
+    const stripeNeon = this.createMat(0x84cc16, { emissive: 0x65a30d, emissiveIntensity: 0.35 });
+
+    pivot.add(
+      this.makeMesh(new THREE.CylinderGeometry(0.12, 0.17, 0.56, 6), scaleGreen, [0, -0.08, -0.26], [Math.PI / 2 - 0.22, 0, 0]),
+      this.makeMesh(new THREE.CylinderGeometry(0.09, 0.12, 0.58, 6), scaleDark, [0.06, -0.2, -0.76], [Math.PI / 2 - 0.1, 0.18, 0]),
+      this.makeMesh(new THREE.BoxGeometry(0.14, 0.06, 0.4), stripeNeon, [0.06, -0.13, -0.76], [0, 0.18, 0], [1, 1, 1], false),
+      this.makeMesh(new THREE.ConeGeometry(0.09, 0.72, 5), scaleGreen, [-0.04, -0.26, -1.32], [-Math.PI / 2 + 0.06, -0.22, 0]),
     );
 
     socket.add(pivot);

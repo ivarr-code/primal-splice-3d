@@ -74,6 +74,10 @@ export class HudOverlay {
   private readonly skillBarEl: HTMLElement;
   private readonly skillSlotRefs: DesktopSkillSlotRefs[] = [];
   private readonly floatingLayerEl: HTMLElement;
+  private readonly bossBarEl: HTMLElement;
+  private readonly bossNameEl: HTMLElement;
+  private readonly bossHpTextEl: HTMLElement;
+  private readonly bossHpFillEl: HTMLElement;
   private readonly orbPromptEl: HTMLElement;
   private readonly orbPromptKeyEl: HTMLElement;
   private readonly orbPromptTextEl: HTMLElement;
@@ -235,6 +239,33 @@ export class HudOverlay {
     rightCol.append(utilBar, minimapWrap, this.savedPillEl);
     topBar.append(leftCol, rightCol);
 
+    // Contextual Boss HP Bar (visible within 28 units of Alpha Grizzly or Emperor Scorpion)
+    this.bossBarEl = document.createElement('div');
+    this.bossBarEl.className = 'hud-panel hud-boss-bar';
+
+    const bossHeader = document.createElement('div');
+    bossHeader.className = 'boss-bar-head';
+
+    const bossTag = document.createElement('span');
+    bossTag.className = 'boss-tag';
+    bossTag.textContent = 'BOSS';
+
+    this.bossNameEl = document.createElement('strong');
+    this.bossNameEl.className = 'boss-name';
+
+    this.bossHpTextEl = document.createElement('span');
+    this.bossHpTextEl.className = 'boss-hp-text';
+
+    bossHeader.append(bossTag, this.bossNameEl, this.bossHpTextEl);
+
+    const bossTrack = document.createElement('div');
+    bossTrack.className = 'boss-hp-track';
+    this.bossHpFillEl = document.createElement('div');
+    this.bossHpFillEl.className = 'boss-hp-fill';
+    bossTrack.appendChild(this.bossHpFillEl);
+
+    this.bossBarEl.append(bossHeader, bossTrack);
+
     // Toast notification
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'hud-panel hud-toast';
@@ -297,6 +328,7 @@ export class HudOverlay {
     this.gameplayLayerEl.append(
       this.floatingLayerEl,
       topBar,
+      this.bossBarEl,
       this.toastEl,
       this.orbPromptEl,
       bottomBar,
@@ -318,13 +350,13 @@ export class HudOverlay {
       events.on('biome:changed', ({ biome }) => this.setBiome(biome)),
       events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
       events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
-      events.on('player:dnaChanged', ({ slots }) => this.setDnaSlots(slots)),
+      events.on('player:dnaChanged', ({ slots, apexIds }) => this.setDnaSlots(slots, apexIds)),
       events.on('mutation:changed', ({ powerScore, activeSynergies }) => {
         this.setPowerScore(powerScore);
         this.setSynergies(activeSynergies);
       }),
       events.on('skill:cooldowns', ({ slots }) => this.setSkillCooldowns(slots)),
-      events.on('hud:orbPrompt', ({ animal }) => this.setOrbPrompt(animal)),
+      events.on('hud:orbPrompt', ({ animal, isApex }) => this.setOrbPrompt(animal, Boolean(isApex))),
       events.on('hud:toast', ({ message, accentColor }) => this.showToast(message, accentColor)),
       events.on('save:saved', () => this.flashSavedIndicator()),
       events.on('audio:muteChanged', ({ muted }) => this.setMutedVisual(muted)),
@@ -396,22 +428,28 @@ export class HudOverlay {
     }
   }
 
-  setDnaSlots(slots: readonly (AnimalData | null)[]): void {
+  setDnaSlots(
+    slots: readonly (AnimalData | null)[],
+    apexIds: ReadonlySet<string> = new Set(),
+  ): void {
     let filled = 0;
     for (let i = 0; i < this.dnaSlotEls.length; i++) {
       const el = this.dnaSlotEls[i];
       const animal = slots[i];
       if (animal) {
         filled++;
-        const tierHex = hexToCss(TIER_COLORS[animal.tier]);
+        const isApex = apexIds.has(animal.id);
+        const tierHex = isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]);
         const bgHex = hexToCss(animal.color);
         el.classList.add('is-filled');
+        el.classList.toggle('is-apex', isApex);
         el.style.borderColor = tierHex;
         el.style.backgroundColor = bgHex;
-        el.title = `${animal.name} (T${animal.tier}) — ${animal.statSummary} | Skill: ${animal.skill.name}`;
-        el.innerHTML = `<span class="dna-slot-code">${animal.iconCode}</span><span class="dna-slot-tier" style="background:${tierHex}">T${animal.tier}</span>`;
+        const apexNote = isApex ? ' [⚡APEX +20% & +350 PWR]' : '';
+        el.title = `${animal.name} (T${animal.tier})${apexNote} — ${animal.statSummary} | Skill: ${animal.skill.name}`;
+        el.innerHTML = `${isApex ? '<span class="dna-slot-apex">★</span>' : ''}<span class="dna-slot-code">${animal.iconCode}</span><span class="dna-slot-tier" style="background:${tierHex}">T${animal.tier}</span>`;
       } else {
-        el.classList.remove('is-filled');
+        el.classList.remove('is-filled', 'is-apex');
         el.style.borderColor = '';
         el.style.backgroundColor = '';
         el.title = `${SLOT_LABELS[i]}: Kosong`;
@@ -419,6 +457,22 @@ export class HudOverlay {
       }
     }
     this.dnaCountEl.textContent = `${filled}/${this.dnaSlotEls.length}`;
+  }
+
+  /** Shows or updates the contextual Biome Boss HP Bar when player is within 28 units. */
+  updateBossBar(boss: Animal | null): void {
+    if (!boss || !boss.alive) {
+      this.bossBarEl.classList.remove('is-visible');
+      return;
+    }
+
+    const pct = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
+    const isEmperor = boss.data.id === 'boss_emperor_scorpion';
+    this.bossBarEl.classList.toggle('is-purple', isEmperor);
+    this.bossNameEl.textContent = boss.data.name;
+    this.bossHpTextEl.textContent = `${Math.ceil(boss.hp)} / ${boss.maxHp}`;
+    this.bossHpFillEl.style.width = `${pct.toFixed(1)}%`;
+    this.bossBarEl.classList.add('is-visible');
   }
 
   setSkillCooldowns(slots: readonly SkillSlotHudState[]): void {
@@ -451,16 +505,18 @@ export class HudOverlay {
     }
   }
 
-  setOrbPrompt(animal: AnimalData | null): void {
+  setOrbPrompt(animal: AnimalData | null, isApex = false): void {
     if (!animal) {
       this.orbPromptEl.classList.remove('is-visible');
       return;
     }
 
-    const tierColor = hexToCss(TIER_COLORS[animal.tier]);
+    const tierColor = isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]);
     this.orbPromptEl.style.borderColor = tierColor;
     this.orbPromptKeyEl.style.borderColor = tierColor;
-    this.orbPromptTextEl.textContent = `Serap DNA: ${animal.name}`;
+    this.orbPromptTextEl.textContent = isApex
+      ? `⚡ Serap APEX DNA: ${animal.name}`
+      : `Serap DNA: ${animal.name}`;
     this.orbPromptEl.classList.add('is-visible');
   }
 
@@ -591,16 +647,29 @@ export class HudOverlay {
     drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
     drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
 
-    // Wildlife dots colored by Tier
+    // Wildlife & Boss dots colored by Tier / Boss Theme
+    const bossPulse = 4.2 + Math.sin(elapsed * 6) * 1.1;
     for (let i = 0; i < animals.length; i++) {
       const a = animals[i];
       if (!a.alive) continue;
       const mx = cx + a.position.x * scale;
       const my = cy + a.position.z * scale;
-      const tier = a.data.tier;
 
+      if (a.data.isBoss) {
+        const bossColor = a.data.id === 'boss_emperor_scorpion' ? '#c026d3' : '#f97316';
+        ctx.beginPath();
+        ctx.arc(mx, my, bossPulse, 0, Math.PI * 2);
+        ctx.fillStyle = bossColor;
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        continue;
+      }
+
+      const tier = a.data.tier;
       ctx.beginPath();
-      ctx.arc(mx, my, tier === 3 ? 3.2 : tier === 2 ? 2.4 : 1.9, 0, Math.PI * 2);
+      ctx.arc(mx, my, tier === 3 ? 3.1 : tier === 2 ? 2.3 : 1.8, 0, Math.PI * 2);
       ctx.fillStyle = tier === 3 ? '#fb7185' : tier === 2 ? '#fbbf24' : '#e2f8e9';
       ctx.fill();
     }

@@ -3,7 +3,13 @@ import type { AnimalData } from '../data/animals';
 import type { AnimalRigParts, AssetFactory } from '../core/AssetFactory';
 import { getHeight } from '../world/TerrainHeight';
 
-export type AnimalAIState = 'patrol' | 'flee' | 'chase' | 'telegraph' | 'return';
+export type AnimalAIState =
+  | 'patrol'
+  | 'flee'
+  | 'chase'
+  | 'telegraph'
+  | 'aoe_telegraph'
+  | 'return';
 
 export type DotKind = 'bleed' | 'poison';
 
@@ -51,6 +57,11 @@ export class Animal {
   patrolWaitTimer = 0;
   attackCooldownTimer = 0;
   telegraphTimer = 0;
+  aoeCooldownTimer = 2.5;
+  aoeTelegraphTimer = 0;
+  aoeTargetX = 0;
+  aoeTargetZ = 0;
+  stunTimer = 0;
   lungeVisualTimer = 0;
 
   private readonly rig: AnimalRigParts;
@@ -91,7 +102,13 @@ export class Animal {
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlashTimer = 0.14;
 
-    const knockResistance = this.data.tier === 3 ? 0.45 : this.data.tier === 2 ? 0.65 : 1.0;
+    const knockResistance = this.data.isBoss
+      ? 0.18
+      : this.data.tier === 3
+        ? 0.45
+        : this.data.tier === 2
+          ? 0.65
+          : 1.0;
     this.knockbackVel.x += dirX * knockbackForce * knockResistance;
     this.knockbackVel.y += dirZ * knockbackForce * knockResistance;
 
@@ -110,6 +127,13 @@ export class Animal {
     }
 
     return false;
+  }
+
+  /** Stuns the animal (halving duration against Biome Bosses). */
+  applyStun(duration: number): void {
+    if (!this.alive || duration <= 0) return;
+    const effective = this.data.isBoss ? duration * 0.45 : duration;
+    this.stunTimer = Math.max(this.stunTimer, effective);
   }
 
   triggerLungeVisual(): void {
@@ -178,10 +202,17 @@ export class Animal {
       this.lungeVisualTimer = Math.max(0, this.lungeVisualTimer - dt);
     }
 
-    // Emissive state priority: hit flash (white) > attack telegraph (pulsing red-orange) > idle
+    // Emissive state priority: hit flash (white) > stun (amber) > AoE telegraph > melee telegraph > idle
     if (this.hitFlashTimer > 0) {
       this.rig.material.emissive.setHex(0xffffff);
       this.rig.material.emissiveIntensity = 0.85;
+    } else if (this.stunTimer > 0) {
+      this.rig.material.emissive.setHex(0xfacc15);
+      this.rig.material.emissiveIntensity = 0.45 + Math.abs(Math.sin(this.animPhase * 3)) * 0.25;
+    } else if (this.aiState === 'aoe_telegraph') {
+      const pulse = 0.55 + Math.abs(Math.sin(this.aoeTelegraphTimer * 24)) * 0.45;
+      this.rig.material.emissive.setHex(this.data.bossThemeColor ?? 0xf97316);
+      this.rig.material.emissiveIntensity = pulse;
     } else if (this.aiState === 'telegraph') {
       const pulse = 0.45 + Math.abs(Math.sin(this.telegraphTimer * 28)) * 0.5;
       this.rig.material.emissive.setHex(0xff3b2f);
@@ -195,18 +226,25 @@ export class Animal {
     const speedNorm = Math.min(1.25, this.currentSpeed / Math.max(1, this.data.speed));
     this.animPhase += dt * (2.6 + speedNorm * 8.5);
 
-    const isTelegraph = this.aiState === 'telegraph';
+    const isTelegraph = this.aiState === 'telegraph' || this.aiState === 'aoe_telegraph';
     const lungeProgress = this.lungeVisualTimer > 0 ? Math.sin((this.lungeVisualTimer / 0.22) * Math.PI) : 0;
 
     let bodyBobY = 0;
     let bodyPitch = 0;
     let bodyOffsetZ = lungeProgress * 0.42;
 
-    if (isTelegraph) {
-      // Wind-up crouch/pullback before striking
+    if (this.aiState === 'aoe_telegraph') {
+      // Dramatic rear-up / gather pose before Boss AoE slam or nova
+      bodyPitch = -0.28;
+      bodyBobY = 0.22;
+      bodyOffsetZ = -0.2;
+    } else if (this.aiState === 'telegraph') {
       bodyOffsetZ = -0.22;
       bodyPitch = -0.16;
       bodyBobY = -0.06;
+    } else if (this.stunTimer > 0) {
+      // Slight dazed wobble while stunned
+      bodyPitch = Math.sin(this.animPhase * 4) * 0.1;
     }
 
     if (this.data.id === 'eagle') {
@@ -244,11 +282,13 @@ export class Animal {
     }
 
     if (this.rig.tailPivot) {
-      if (this.data.id === 'scorpion') {
+      if (this.data.id === 'scorpion' || this.data.id === 'boss_emperor_scorpion') {
         // Tail whips forward during lunge, coils back during telegraph
         this.rig.tailPivot.rotation.x = isTelegraph
           ? -0.35
           : lungeProgress * 0.75 + Math.sin(this.animPhase * 0.5) * 0.08;
+      } else if (this.data.id === 'cobra') {
+        this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.4) * 0.42;
       } else {
         this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.2) * 0.25;
       }
@@ -281,7 +321,8 @@ export class Animal {
 
   private updateHpBarVisual(): void {
     const ratio = Math.max(0, Math.min(1, this.hp / this.maxHp));
-    this.rig.hpBarGroup.visible = this.alive && ratio < 0.999;
+    // Biome Bosses use the dedicated contextual Boss HUD Bar instead of tiny overhead bars
+    this.rig.hpBarGroup.visible = !this.data.isBoss && this.alive && ratio < 0.999;
     this.rig.hpBarFill.scale.x = Math.max(0.001, ratio);
 
     if (ratio > 0.5) {
