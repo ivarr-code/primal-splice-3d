@@ -11,6 +11,9 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   cameraShake: true,
   graphicsMode: 'normal',
   cutsceneMode: 'full',
+  bgmVolume: 0.75,
+  sfxVolume: 0.8,
+  voiceVolume: 0.85,
 };
 
 export interface SaveSnapshot {
@@ -112,11 +115,18 @@ export class SaveManager {
         parsed.cutsceneMode === 'fast' || parsed.cutsceneMode === 'full'
           ? parsed.cutsceneMode
           : DEFAULT_GAME_SETTINGS.cutsceneMode;
+      const clampVol = (v: unknown, fallback: number): number =>
+        typeof v === 'number' && Number.isFinite(v)
+          ? Math.max(0, Math.min(1, Math.round(v * 20) / 20))
+          : fallback;
       return {
         cameraSensitivity: sens,
         cameraShake: shake,
         graphicsMode: graphics,
         cutsceneMode: cutscene,
+        bgmVolume: clampVol(parsed.bgmVolume, DEFAULT_GAME_SETTINGS.bgmVolume),
+        sfxVolume: clampVol(parsed.sfxVolume, DEFAULT_GAME_SETTINGS.sfxVolume),
+        voiceVolume: clampVol(parsed.voiceVolume, DEFAULT_GAME_SETTINGS.voiceVolume),
       };
     } catch {
       return { ...DEFAULT_GAME_SETTINGS };
@@ -124,11 +134,15 @@ export class SaveManager {
   }
 
   saveSettings(settings: GameSettings): GameSettings {
+    const clampVol = (v: number): number => Math.max(0, Math.min(1, Math.round(v * 20) / 20));
     const clean: GameSettings = {
       cameraSensitivity: Math.max(0.5, Math.min(2.0, Math.round(settings.cameraSensitivity * 10) / 10)),
       cameraShake: Boolean(settings.cameraShake),
       graphicsMode: settings.graphicsMode === 'low' ? 'low' : 'normal',
       cutsceneMode: settings.cutsceneMode === 'fast' ? 'fast' : 'full',
+      bgmVolume: clampVol(settings.bgmVolume),
+      sfxVolume: clampVol(settings.sfxVolume),
+      voiceVolume: clampVol(settings.voiceVolume),
     };
     try {
       window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));

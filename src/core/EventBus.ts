@@ -18,6 +18,9 @@ export interface GameSettings {
   readonly cameraShake: boolean;
   readonly graphicsMode: GraphicsMode;
   readonly cutsceneMode: CutsceneMode;
+  readonly bgmVolume: number;
+  readonly sfxVolume: number;
+  readonly voiceVolume: number;
 }
 
 export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
@@ -83,6 +86,13 @@ export interface GameEventMap {
   'combat:bossAoe': {
     bossId: string;
     aoeType: 'ground_slam' | 'venom_nova';
+  };
+  'animal:voice': {
+    uid: number;
+    animalId: AnimalData['id'];
+    isBoss?: boolean;
+    trigger: 'proximity' | 'chase' | 'combat';
+    worldPos: WorldPoint;
   };
   'combat:damage': {
     target: 'player' | 'animal';

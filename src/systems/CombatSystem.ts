@@ -898,6 +898,20 @@ export class CombatSystem {
       this.cameraRig.addTrauma(0.24);
     }
 
+    if (killed || isCrit || defaultKind === 'skill') {
+      this.events.emit('animal:voice', {
+        uid: animal.uid,
+        animalId: animal.data.id,
+        isBoss: animal.data.isBoss,
+        trigger: 'combat',
+        worldPos: {
+          x: animal.position.x,
+          y: animal.position.y,
+          z: animal.position.z,
+        },
+      });
+    }
+
     if (!killed) {
       if (dot) animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
       if (extras?.slowDuration) animal.applySlow(extras.slowDuration);

@@ -3121,3 +3121,29 @@ body,
     font-size: 10px;
   }
 }
+
+/* Phase 10: 3-Channel Volume Sliders in Settings Modal */
+.setting-audio-group {
+  gap: 7px;
+}
+
+.setting-vol-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.setting-vol-row .setting-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.setting-vol-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(226, 232, 240, 0.86);
+}

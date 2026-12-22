@@ -124,6 +124,12 @@ export class LeaderboardPanel {
   private readonly gfxLowBtnEl: HTMLButtonElement;
   private readonly cutsceneFullBtnEl: HTMLButtonElement;
   private readonly cutsceneFastBtnEl: HTMLButtonElement;
+  private readonly bgmSliderEl: HTMLInputElement;
+  private readonly bgmValueEl: HTMLElement;
+  private readonly sfxSliderEl: HTMLInputElement;
+  private readonly sfxValueEl: HTMLElement;
+  private readonly voiceSliderEl: HTMLInputElement;
+  private readonly voiceValueEl: HTMLElement;
   private readonly settingsCloseBtnEl: HTMLButtonElement;
 
   private readonly gameOverOverlayEl: HTMLElement;
@@ -149,6 +155,9 @@ export class LeaderboardPanel {
     cameraShake: true,
     graphicsMode: 'normal',
     cutsceneMode: 'full',
+    bgmVolume: 0.75,
+    sfxVolume: 0.8,
+    voiceVolume: 0.85,
   };
 
   constructor(
@@ -428,7 +437,63 @@ export class LeaderboardPanel {
     cutSeg.append(this.cutsceneFullBtnEl, this.cutsceneFastBtnEl);
     cutGroup.append(cutLabelWrap, cutSeg);
 
-    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup, cutGroup);
+    // Setting 5: 3 Independent Audio Volume Sliders (BGM, SFX, Animal Voices)
+    const makeVolRow = (
+      label: string,
+      key: 'bgmVolume' | 'sfxVolume' | 'voiceVolume',
+      initialVal: number,
+    ): { row: HTMLElement; slider: HTMLInputElement; valEl: HTMLElement } => {
+      const row = document.createElement('div');
+      row.className = 'setting-vol-row';
+
+      const head = document.createElement('div');
+      head.className = 'setting-head-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'setting-vol-label';
+      lbl.textContent = label;
+      const valEl = document.createElement('span');
+      valEl.className = 'setting-val';
+      valEl.textContent = `${Math.round(initialVal * 100)}%`;
+      head.append(lbl, valEl);
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = '100';
+      slider.step = '5';
+      slider.value = `${Math.round(initialVal * 100)}`;
+      slider.className = 'setting-slider';
+      slider.addEventListener('input', () => {
+        const pct = Math.max(0, Math.min(100, Number(slider.value)));
+        valEl.textContent = `${pct}%`;
+        this.currentSettings = { ...this.currentSettings, [key]: pct / 100 };
+        this.callbacks.onSettingsChange(this.currentSettings);
+      });
+
+      row.append(head, slider);
+      return { row, slider, valEl };
+    };
+
+    const audioGroup = document.createElement('div');
+    audioGroup.className = 'setting-item setting-item--col setting-audio-group';
+    const audioHeading = document.createElement('div');
+    audioHeading.className = 'setting-label';
+    audioHeading.textContent = 'Volume Audio';
+
+    const bgmRow = makeVolRow('Musik (BGM)', 'bgmVolume', this.currentSettings.bgmVolume);
+    const sfxRow = makeVolRow('Efek & Aksi (SFX)', 'sfxVolume', this.currentSettings.sfxVolume);
+    const voiceRow = makeVolRow('Suara Hewan (Voice)', 'voiceVolume', this.currentSettings.voiceVolume);
+
+    this.bgmSliderEl = bgmRow.slider;
+    this.bgmValueEl = bgmRow.valEl;
+    this.sfxSliderEl = sfxRow.slider;
+    this.sfxValueEl = sfxRow.valEl;
+    this.voiceSliderEl = voiceRow.slider;
+    this.voiceValueEl = voiceRow.valEl;
+
+    audioGroup.append(audioHeading, bgmRow.row, sfxRow.row, voiceRow.row);
+
+    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup, cutGroup, audioGroup);
     this.settingsOverlayEl.appendChild(settingsDialog);
 
     // 3. Upgraded "Tumbang" Game Over Overlay
@@ -589,6 +654,18 @@ export class LeaderboardPanel {
     const isFast = this.currentSettings.cutsceneMode === 'fast';
     this.cutsceneFullBtnEl.classList.toggle('is-active', !isFast);
     this.cutsceneFastBtnEl.classList.toggle('is-active', isFast);
+
+    const bgmPct = Math.round(this.currentSettings.bgmVolume * 100);
+    this.bgmSliderEl.value = `${bgmPct}`;
+    this.bgmValueEl.textContent = `${bgmPct}%`;
+
+    const sfxPct = Math.round(this.currentSettings.sfxVolume * 100);
+    this.sfxSliderEl.value = `${sfxPct}`;
+    this.sfxValueEl.textContent = `${sfxPct}%`;
+
+    const voicePct = Math.round(this.currentSettings.voiceVolume * 100);
+    this.voiceSliderEl.value = `${voicePct}`;
+    this.voiceValueEl.textContent = `${voicePct}%`;
   }
 
   showStartScreen(savedRun: SaveSnapshot | null): void {

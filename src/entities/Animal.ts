@@ -65,6 +65,8 @@ export class Animal {
   slowTimer = 0;
   armorShredTimer = 0;
   lungeVisualTimer = 0;
+  voiceProximityTimer = 2.5 + Math.random() * 7.5;
+  voiceChaseTimer = 0;
 
   private readonly rig: AnimalRigParts;
   private readonly dotEffects = new Map<DotKind, ActiveDotEffect>();

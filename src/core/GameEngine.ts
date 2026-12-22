@@ -179,7 +179,7 @@ export class GameEngine {
       fov: 54,
     });
 
-    this.animalAI = new AnimalAISystem(this.entities, this.collisions);
+    this.animalAI = new AnimalAISystem(this.entities, this.collisions, this.events);
     this.combat = new CombatSystem(
       this.player,
       this.entities,
@@ -299,7 +299,9 @@ export class GameEngine {
         this.input.setInputLocked(true);
         this.hud.setGameplayVisible(false);
         this.touchControls.setGameplayVisible(false);
+        this.audio.setBgmDucked(true);
         this.mutationCutscene.start(req, () => {
+          this.audio.setBgmDucked(this.mode === 'paused');
           if (this.mode === 'playing') {
             this.hud.setGameplayVisible(true);
             this.touchControls.setGameplayVisible(true);
@@ -420,6 +422,7 @@ export class GameEngine {
     this.cameraRig.setShakeEnabled(settings.cameraShake);
     this.vfx.setLowGraphics(isLow);
     this.mutationCutscene.setMode(settings.cutsceneMode);
+    this.audio.setVolumes(settings.bgmVolume, settings.sfxVolume, settings.voiceVolume);
 
     const maxDpr = isLow ? 1.0 : 1.75;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
@@ -446,6 +449,7 @@ export class GameEngine {
       this.mode = 'paused';
       this.input.setInputLocked(true);
       this.touchControls.setGameplayVisible(false);
+      this.audio.setBgmDucked(true);
       this.saveCurrentRun();
     }
     this.leaderboardPanel.showSettings(this.currentSettings, this.mode === 'paused');
@@ -457,6 +461,7 @@ export class GameEngine {
       this.mode = 'playing';
       this.input.setInputLocked(false);
       this.touchControls.setGameplayVisible(true);
+      this.audio.setBgmDucked(false);
     }
     this.settingsOpenedFromRank = false;
   }
@@ -467,6 +472,7 @@ export class GameEngine {
       this.mode = 'paused';
       this.input.setInputLocked(true);
       this.touchControls.setGameplayVisible(false);
+      this.audio.setBgmDucked(true);
       this.saveCurrentRun();
     }
     this.codexModal.open(this.mode === 'paused');
@@ -478,6 +484,7 @@ export class GameEngine {
       this.mode = 'playing';
       this.input.setInputLocked(false);
       this.touchControls.setGameplayVisible(true);
+      this.audio.setBgmDucked(false);
     }
     this.codexOpenedFromPlaying = false;
   }
@@ -485,6 +492,8 @@ export class GameEngine {
   private enterStartMenu(): void {
     this.mode = 'menu';
     this.timeScale = 1.0;
+    this.audio.setBgmDucked(false);
+    this.audio.music.resetToCalm();
     this.input.setInputLocked(true);
     this.hud.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
@@ -525,6 +534,8 @@ export class GameEngine {
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
+    this.audio.setBgmDucked(false);
+    this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
@@ -563,6 +574,8 @@ export class GameEngine {
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
+    this.audio.setBgmDucked(false);
+    this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
@@ -584,6 +597,7 @@ export class GameEngine {
     this.mode = 'paused';
     this.input.setInputLocked(true);
     this.touchControls.setGameplayVisible(false);
+    this.audio.setBgmDucked(true);
     this.saveCurrentRun();
 
     this.leaderboardPanel.showLeaderboardLoading(true);
@@ -599,6 +613,7 @@ export class GameEngine {
       this.mode = 'playing';
       this.input.setInputLocked(false);
       this.touchControls.setGameplayVisible(true);
+      this.audio.setBgmDucked(false);
     }
   }
 
@@ -790,6 +805,13 @@ export class GameEngine {
     }
 
     this.cameraRig.update(dt, this.player.position);
+    this.audio.update(
+      dt,
+      this.player.position,
+      this.cameraRig.getYaw(),
+      this.entities.getAnimals(),
+      this.mode === 'playing' && !this.player.isDead,
+    );
     this.updateShadowCameraFollow();
 
     this.renderer.render(this.scene, this.cameraRig.camera);

@@ -1,41 +1,33 @@
+import type * as THREE from 'three';
 import type { AnimalId } from '../data/animals';
 import type { EventBus } from '../core/EventBus';
+import type { Animal } from '../entities/Animal';
+import { AnimalAudioSystem } from './AnimalAudioSystem';
+import { MusicDirector, type MusicThreatState } from './MusicDirector';
 
 const AUDIO_MUTE_STORAGE_KEY = 'primal_splice_audio_muted_v1';
 
-// Warm organic pentatonic/Lydian wilderness chords (daytime, frequencies in Hz)
-const DAY_AMBIENT_CHORDS: readonly (readonly number[])[] = [
-  [130.81, 196.0, 246.94, 293.66], // Cmaj9
-  [146.83, 220.0, 261.63, 329.63], // Dm9
-  [110.0, 164.81, 220.0, 293.66],  // Am11
-  [174.61, 220.0, 261.63, 329.63], // Fmaj7
-];
-
-// Mysterious cool Dorian/minor pads (nighttime, frequencies in Hz)
-const NIGHT_AMBIENT_CHORDS: readonly (readonly number[])[] = [
-  [110.0, 164.81, 207.65, 246.94], // Am(maj9) / nocturnal
-  [98.0, 146.83, 196.0, 233.08],   // Gm7
-  [87.31, 130.81, 174.61, 220.0],  // Fmaj7 dark
-  [123.47, 164.81, 196.0, 246.94], // Em/B haunting
-];
-
 /**
- * Zero-asset procedural Web Audio API synthesizer for Primal Splice.
- * Safely unlocks AudioContext on the first user gesture, synthesizes distinct
- * gameplay SFX via EventBus subscriptions, plays a gentle ambient wilderness BGM pad,
- * and persists Mute state in localStorage.
+ * Master procedural + spatial Web Audio coordinator for Primal Splice:
+ * - Safely unlocks AudioContext on the first user gesture (iOS Safari & Chrome compliant)
+ * - Routes all 3 independent channels (BGM, SFX, Animal Voices) through a master DynamicsCompressorNode
+ * - Coordinates MusicDirector (4-level adaptive threat BGM + ducking) & AnimalAudioSystem (3D spatial voices)
+ * - Persists quick Mute state while accepting live volume sliders from GameSettings
  */
 export class AudioSystem {
+  readonly music = new MusicDirector();
+  readonly animalVoices = new AnimalAudioSystem();
+
   private ctx: AudioContext | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
-  private bgmGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted: boolean;
-  private isNightAtmosphere = false;
-  private bgmTimerId: number | null = null;
-  private chordIndex = 0;
+  private bgmVolume = 0.75;
+  private sfxVolume = 0.8;
+  private voiceVolume = 0.85;
   private readonly unsubscribers: Array<() => void> = [];
   private readonly onFirstGestureBound: () => void;
 
@@ -77,14 +69,59 @@ export class AudioSystem {
       this.events.on('skill:used', ({ animal }) => this.playSkillSfx(animal.id)),
       this.events.on('player:died', () => this.playDefeatTone()),
       this.events.on('time:phaseChanged', ({ isNight }) => {
-        this.isNightAtmosphere = isNight;
+        this.music.setNightMode(isNight);
       }),
       this.events.on('codex:unlock', ({ kind }) => this.playCodexUnlockChime(kind === 'achievement')),
+      this.events.on('animal:voice', (req) => {
+        if (!this.muted) {
+          this.animalVoices.playVoice(req);
+        }
+      }),
     );
   }
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  getThreatState(): MusicThreatState {
+    return this.music.getState();
+  }
+
+  /** Public hook ready for Phase 11 Rival Chimera & Prime Sovereign encounters. */
+  setRivalEncounter(active: boolean): void {
+    this.music.setRivalEncounter(active);
+  }
+
+  /** Smoothly ducks BGM (~35%) during Mutation Cutscene, Pause, Codex, or Settings. */
+  setBgmDucked(ducked: boolean): void {
+    this.music.setDucked(ducked);
+  }
+
+  setVolumes(bgm: number, sfx: number, voice: number): void {
+    this.bgmVolume = Math.max(0, Math.min(1, bgm));
+    this.sfxVolume = Math.max(0, Math.min(1, sfx));
+    this.voiceVolume = Math.max(0, Math.min(1, voice));
+
+    this.music.setVolume(this.bgmVolume);
+    this.animalVoices.setVolume(this.voiceVolume);
+
+    if (this.sfxGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.sfxGain.gain.cancelScheduledValues(now);
+      this.sfxGain.gain.setTargetAtTime(0.68 * this.sfxVolume, now, 0.04);
+    }
+  }
+
+  update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    cameraYaw: number,
+    animals: readonly Animal[],
+    isPlaying: boolean,
+  ): void {
+    this.animalVoices.updateListener(playerPos, cameraYaw);
+    this.music.update(dt, playerPos, animals, isPlaying);
   }
 
   toggleMute(): boolean {
@@ -103,7 +140,7 @@ export class AudioSystem {
     if (this.masterGain && this.ctx) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.85, now, 0.03);
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.9, now, 0.03);
     }
 
     if (!this.muted) {
@@ -118,10 +155,8 @@ export class AudioSystem {
     window.removeEventListener('keydown', this.onFirstGestureBound);
     window.removeEventListener('touchstart', this.onFirstGestureBound);
 
-    if (this.bgmTimerId !== null) {
-      window.clearInterval(this.bgmTimerId);
-      this.bgmTimerId = null;
-    }
+    this.music.dispose();
+    this.animalVoices.dispose();
 
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -143,20 +178,32 @@ export class AudioSystem {
 
       try {
         this.ctx = new AudioCtx();
+
+        // Master DynamicsCompressorNode prevents distortion/clipping when BGM + SFX + 4 voices peak
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.value = -14;
+        this.compressor.knee.value = 18;
+        this.compressor.ratio.value = 6;
+        this.compressor.attack.value = 0.006;
+        this.compressor.release.value = 0.16;
+
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.85;
+        this.masterGain.gain.value = this.muted ? 0 : 0.9;
+        this.compressor.connect(this.masterGain);
         this.masterGain.connect(this.ctx.destination);
 
         this.sfxGain = this.ctx.createGain();
-        this.sfxGain.gain.value = 0.65;
-        this.sfxGain.connect(this.masterGain);
-
-        this.bgmGain = this.ctx.createGain();
-        this.bgmGain.gain.value = 0.14;
-        this.bgmGain.connect(this.masterGain);
+        this.sfxGain.gain.value = 0.68 * this.sfxVolume;
+        this.sfxGain.connect(this.compressor);
 
         this.noiseBuffer = this.createNoiseBuffer(this.ctx);
-        this.startAmbientBgm();
+
+        // Attach MusicDirector & 3D Spatial AnimalAudioSystem to shared compressor bus
+        this.music.setVolume(this.bgmVolume);
+        this.music.attach(this.ctx, this.compressor, this.noiseBuffer);
+
+        this.animalVoices.setVolume(this.voiceVolume);
+        this.animalVoices.attach(this.ctx, this.compressor, this.noiseBuffer);
       } catch {
         this.ctx = null;
         return;
@@ -175,7 +222,13 @@ export class AudioSystem {
   }
 
   private canPlay(): boolean {
-    return !this.muted && this.ctx !== null && this.sfxGain !== null && this.ctx.state === 'running';
+    return (
+      !this.muted &&
+      this.sfxVolume > 0.005 &&
+      this.ctx !== null &&
+      this.sfxGain !== null &&
+      this.ctx.state === 'running'
+    );
   }
 
   private readStoredMute(): boolean {
@@ -187,60 +240,13 @@ export class AudioSystem {
   }
 
   private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.floor(ctx.sampleRate * 0.4);
+    const length = Math.floor(ctx.sampleRate * 0.6);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {
       data[i] = Math.random() * 2 - 1;
     }
     return buffer;
-  }
-
-  private startAmbientBgm(): void {
-    if (this.bgmTimerId !== null) return;
-    // Play initial warm pad gently, then progress every 4.8 seconds
-    this.playAmbientChord();
-    this.bgmTimerId = window.setInterval(() => {
-      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
-      this.playAmbientChord();
-    }, 4800);
-  }
-
-  private playAmbientChord(): void {
-    if (!this.ctx || !this.bgmGain || this.ctx.state !== 'running') return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-    const palette = this.isNightAtmosphere ? NIGHT_AMBIENT_CHORDS : DAY_AMBIENT_CHORDS;
-    const chord = palette[this.chordIndex % palette.length];
-    this.chordIndex++;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    const baseCut = this.isNightAtmosphere ? 240 : 340;
-    const peakCut = this.isNightAtmosphere ? 370 : 520;
-    filter.frequency.setValueAtTime(baseCut, now);
-    filter.frequency.linearRampToValueAtTime(peakCut, now + 2.4);
-    filter.frequency.linearRampToValueAtTime(baseCut * 0.9, now + 5.2);
-    filter.connect(this.bgmGain);
-
-    for (let i = 0; i < chord.length; i++) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = i === 0 ? 'sine' : 'triangle';
-      osc.frequency.setValueAtTime(chord[i], now);
-      osc.detune.setValueAtTime((i % 2 === 0 ? -4 : 4), now);
-
-      const peak = i === 0 ? 0.24 : 0.12;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + 1.6);
-      gain.gain.linearRampToValueAtTime(peak * 0.7, now + 3.8);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 5.4);
-
-      osc.connect(gain);
-      gain.connect(filter);
-      osc.start(now);
-      osc.stop(now + 5.5);
-    }
   }
 
   private playNoiseBurst(
@@ -371,7 +377,6 @@ export class AudioSystem {
 
   private playMutationAgony(fast: boolean): void {
     if (!this.canPlay()) return;
-    // Heavy double heartbeat thump + tense organic distortion groan
     this.playTone('sine', 96, 38, 0.2, 0.42, 0);
     this.playTone('sine', 84, 34, 0.18, 0.36, 0.22);
     if (!fast) {
@@ -384,7 +389,6 @@ export class AudioSystem {
 
   private playMutationRoar(tier: 1 | 2 | 3, isApex: boolean): void {
     if (!this.canPlay()) return;
-    // Primal resonant beast roar + evolutionary power chord
     const baseFreq = tier === 3 || isApex ? 115 : tier === 2 ? 145 : 175;
     this.playTone('sawtooth', baseFreq * 1.4, baseFreq * 0.62, 0.42, 0.28, 0);
     this.playTone('sine', baseFreq, baseFreq * 0.5, 0.46, 0.36, 0);
@@ -402,19 +406,16 @@ export class AudioSystem {
       case 'frog':
       case 'fox':
       case 'owl':
-        // Agile dash / aerial leap / phantom swoop whoosh
         this.playNoiseBurst(0.18, 600, 2200, 0.22, 'bandpass');
         this.playTone('sine', 300, 740, 0.16, 0.16);
         break;
       case 'boar':
       case 'deer':
-        // Heavy horn/tusk charge rumble + whoosh
         this.playNoiseBurst(0.22, 420, 1200, 0.24, 'bandpass');
         this.playTone('triangle', 165, 290, 0.2, 0.24);
         break;
       case 'cobra':
       case 'komodo':
-        // Venom Spit / Septic Bite toxic hiss + resonant pop
         this.playNoiseBurst(0.16, 3400, 900, 0.24, 'bandpass');
         this.playTone('sine', 780, 310, 0.14, 0.18, 0.01);
         this.playTone('triangle', 520, 960, 0.09, 0.12, 0.06);
@@ -422,13 +423,11 @@ export class AudioSystem {
       case 'rhino':
       case 'gorilla':
       case 'hippo':
-        // Quake Stomp / Chest Slam / River Crush heavy slam
         this.playTone('sine', 120, 36, 0.34, 0.42);
         this.playNoiseBurst(0.24, 650, 120, 0.3, 'lowpass');
         break;
       case 'turtle':
       case 'panther':
-        // Shield shimmer / Shadow Stalk stealth cloak
         this.playTone('sine', 392, 523.25, 0.35, 0.22, 0);
         this.playTone('triangle', 784, 784, 0.4, 0.14, 0.04);
         break;
@@ -437,12 +436,10 @@ export class AudioSystem {
       case 'tiger':
       case 'crocodile':
       case 'lion':
-        // Fierce bite / heavy claw cleave / lion sovereign roar
         this.playTone('sawtooth', 220, 82, 0.22, 0.24);
         this.playNoiseBurst(0.18, 1800, 320, 0.28, 'bandpass');
         break;
       case 'scorpion':
-        // Sharp venomous sting pierce
         this.playTone('sawtooth', 880, 260, 0.16, 0.2);
         this.playNoiseBurst(0.14, 3200, 950, 0.22, 'highpass');
         break;
@@ -451,7 +448,6 @@ export class AudioSystem {
 
   private playBossAoeSlam(aoeType: 'ground_slam' | 'venom_nova'): void {
     if (!this.canPlay()) return;
-    // Deep sub-bass impact thump
     this.playTone('sine', aoeType === 'ground_slam' ? 105 : 130, 28, 0.42, 0.46);
     this.playNoiseBurst(0.32, aoeType === 'ground_slam' ? 520 : 1900, 95, 0.34, 'lowpass');
     if (aoeType === 'venom_nova') {

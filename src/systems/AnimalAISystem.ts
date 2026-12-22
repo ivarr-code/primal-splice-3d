@@ -1,4 +1,5 @@
 import { PLAYABLE_RADIUS } from '../data/biomes';
+import type { EventBus } from '../core/EventBus';
 import type { Animal } from '../entities/Animal';
 import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
@@ -38,6 +39,7 @@ export class AnimalAISystem {
   constructor(
     private readonly entities: EntityManager,
     private readonly collisions: CollisionRegistry,
+    private readonly events: EventBus,
   ) {}
 
   update(
@@ -71,6 +73,12 @@ export class AnimalAISystem {
       }
       if (animal.data.isBoss && animal.aoeCooldownTimer > 0) {
         animal.aoeCooldownTimer = Math.max(0, animal.aoeCooldownTimer - dt);
+      }
+      if (animal.voiceProximityTimer > 0) {
+        animal.voiceProximityTimer = Math.max(0, animal.voiceProximityTimer - dt);
+      }
+      if (animal.voiceChaseTimer > 0) {
+        animal.voiceChaseTimer = Math.max(0, animal.voiceChaseTimer - dt);
       }
 
       const ax = animal.position.x;
@@ -106,6 +114,8 @@ export class AnimalAISystem {
       const detectRadius =
         isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;
       const leashDist = animal.data.isBoss ? BOSS_LEASH_DISTANCE : LEASH_DISTANCE;
+
+      const prevAiState = animal.aiState;
 
       // State transitions
       if (!playerAlive) {
@@ -147,6 +157,13 @@ export class AnimalAISystem {
         if (animal.telegraphTimer <= 0) {
           animal.attackCooldownTimer = animal.data.attackCooldown;
           animal.triggerLungeVisual();
+          this.events.emit('animal:voice', {
+            uid: animal.uid,
+            animalId: animal.data.id,
+            isBoss: animal.data.isBoss,
+            trigger: 'combat',
+            worldPos: { x: ax, y: animal.position.y, z: az },
+          });
           if (distToPlayer <= attackRange + player.radius + 0.85) {
             onAnimalStrike(animal);
           }
@@ -177,6 +194,45 @@ export class AnimalAISystem {
             animal.aiState = 'return';
           } else {
             animal.aiState = 'chase';
+          }
+        }
+      }
+
+      // Spatial animal vocalization triggers: chase acquisition/repeat & ambient proximity
+      if (playerAlive) {
+        const enteredChase = animal.aiState === 'chase' && prevAiState !== 'chase' && prevAiState !== 'telegraph' && prevAiState !== 'aoe_telegraph';
+        const startledFlee = animal.aiState === 'flee' && prevAiState !== 'flee';
+        if (enteredChase || startledFlee) {
+          animal.voiceChaseTimer = 6.2 + Math.random() * 2.8;
+          this.events.emit('animal:voice', {
+            uid: animal.uid,
+            animalId: animal.data.id,
+            isBoss: animal.data.isBoss,
+            trigger: 'chase',
+            worldPos: { x: ax, y: animal.position.y, z: az },
+          });
+        } else if (animal.aiState === 'chase' && animal.voiceChaseTimer <= 0 && distToPlayer <= 30) {
+          animal.voiceChaseTimer = 6.5 + Math.random() * 3.0;
+          this.events.emit('animal:voice', {
+            uid: animal.uid,
+            animalId: animal.data.id,
+            isBoss: animal.data.isBoss,
+            trigger: 'chase',
+            worldPos: { x: ax, y: animal.position.y, z: az },
+          });
+        } else if (animal.aiState === 'patrol' && animal.voiceProximityTimer <= 0) {
+          const proxRange = animal.data.isBoss ? 30 : 24;
+          if (distToPlayer <= proxRange) {
+            // Owls vocalize more readily at night; frogs croak readily near lakeshore
+            const owlNightBoost = animal.data.id === 'owl' && isNight ? 0.65 : 1.0;
+            animal.voiceProximityTimer = (7.5 + Math.random() * 6.5) * owlNightBoost;
+            this.events.emit('animal:voice', {
+              uid: animal.uid,
+              animalId: animal.data.id,
+              isBoss: animal.data.isBoss,
+              trigger: 'proximity',
+              worldPos: { x: ax, y: animal.position.y, z: az },
+            });
           }
         }
       }
@@ -254,6 +310,13 @@ export class AnimalAISystem {
               telegraphDur,
               isNova ? 0xa855f7 : 0xef4444,
             );
+            this.events.emit('animal:voice', {
+              uid: animal.uid,
+              animalId: animal.data.id,
+              isBoss: true,
+              trigger: 'combat',
+              worldPos: { x: ax, y: animal.position.y, z: az },
+            });
             desiredSpeed = 0;
             break;
           }
