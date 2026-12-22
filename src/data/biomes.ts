@@ -12,18 +12,19 @@ export interface BiomeConfig {
   readonly slopeColor: number;
 }
 
-export const PLAYABLE_RADIUS = 125;
-export const ISLAND_MESH_RADIUS = 154;
+export const PLAYABLE_RADIUS = 240;
+export const ISLAND_MESH_RADIUS = 286;
 export const WATER_LEVEL = 0;
-export const SPAWN_CLEAR_RADIUS = 10;
+export const FRESH_WATER_LEVEL = 1.15;
+export const SPAWN_CLEAR_RADIUS = 12;
 
 export const BIOMES: readonly BiomeConfig[] = [
   {
     id: 'meadow',
-    name: 'Padang Rumput Awal',
+    name: 'Padang Rumput & Danau',
     zoneIndex: 1,
     minRadius: 0,
-    maxRadius: 45,
+    maxRadius: 85,
     accentColor: '#67d453',
     groundPrimary: 0x69c44c,
     groundSecondary: 0x86d457,
@@ -31,10 +32,10 @@ export const BIOMES: readonly BiomeConfig[] = [
   },
   {
     id: 'pine_forest',
-    name: 'Hutan Pinus & Berbatu',
+    name: 'Hutan Pinus & Reruntuhan',
     zoneIndex: 2,
-    minRadius: 45,
-    maxRadius: 90,
+    minRadius: 85,
+    maxRadius: 165,
     accentColor: '#3d8c52',
     groundPrimary: 0x35693d,
     groundSecondary: 0x5c4c3b,
@@ -42,9 +43,9 @@ export const BIOMES: readonly BiomeConfig[] = [
   },
   {
     id: 'crater_desert',
-    name: 'Kawah & Gurun Kering',
+    name: 'Kawah & Gurun Vulkanik',
     zoneIndex: 3,
-    minRadius: 90,
+    minRadius: 165,
     maxRadius: PLAYABLE_RADIUS,
     accentColor: '#d4793b',
     groundPrimary: 0xc98242,
@@ -54,6 +55,8 @@ export const BIOMES: readonly BiomeConfig[] = [
 ] as const;
 
 export const SHORE_SAND_COLOR = 0xd8c38e;
+export const RIVERBED_SAND_COLOR = 0xc9b482;
+export const RIVERBED_PEBBLE_COLOR = 0x8f8778;
 export const SEABED_COLOR = 0x5b7c7d;
 
 export function getBiomeByRadius(radius: number): BiomeConfig {

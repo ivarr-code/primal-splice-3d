@@ -6,7 +6,7 @@ import type { MoveVector } from '../core/InputManager';
 import type { ChimeraAnimHandles } from '../systems/ChimeraRigBuilder';
 import type { MutationAttackStyle } from '../systems/VfxSystem';
 import type { CollisionRegistry, Position2D } from '../world/CollisionRegistry';
-import { getHeight } from '../world/TerrainHeight';
+import { getHeight, getWaterDepth } from '../world/TerrainHeight';
 
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -52,6 +52,7 @@ export class Player {
   private walkCycle = 0;
   private idleCycle = 0;
   private currentSpeedRatio = 0;
+  private _waterDepth = 0;
   private currentBiome: BiomeConfig | null = null;
 
   private chimeraHandles: ChimeraAnimHandles = {};
@@ -106,6 +107,10 @@ export class Player {
 
   get isMovingOnGround(): boolean {
     return !this.isDead && !this.isLeaping && this.currentSpeedRatio > 0.25;
+  }
+
+  get waterDepth(): number {
+    return this._waterDepth;
   }
 
   setAttackStyle(style: MutationAttackStyle): void {
@@ -446,12 +451,18 @@ export class Player {
 
     let movedDist = 0;
 
+    this._waterDepth = getWaterDepth(this.position.x, this.position.z);
+
     if (clampedMag > 0.01 || isDashing || hasKnockback) {
       const moveScale = this.attackAnimTimer > 0.12 ? 0.65 : 1.0;
+      // Shallow water wading drag (~0.82x), structured for Phase 9 amphibious DNA bypass
+      const waterDrag = this._waterDepth > 0.15 ? 0.82 : 1.0;
       const vx =
-        (isDashing ? this.dashVel.x : worldMoveX * this.moveSpeed * moveScale) + this.knockbackVel.x;
+        (isDashing ? this.dashVel.x : worldMoveX * this.moveSpeed * moveScale * waterDrag) +
+        this.knockbackVel.x;
       const vz =
-        (isDashing ? this.dashVel.y : worldMoveZ * this.moveSpeed * moveScale) + this.knockbackVel.y;
+        (isDashing ? this.dashVel.y : worldMoveZ * this.moveSpeed * moveScale * waterDrag) +
+        this.knockbackVel.y;
 
       const targetX = this.position.x + vx * dt;
       const targetZ = this.position.z + vz * dt;
@@ -465,6 +476,7 @@ export class Player {
       this.position.x = this.resolvedPos.x;
       this.position.z = this.resolvedPos.z;
       this.position.y = getHeight(this.position.x, this.position.z);
+      this._waterDepth = getWaterDepth(this.position.x, this.position.z);
 
       this.knockbackVel.multiplyScalar(Math.exp(-10 * dt));
       if (this.knockbackVel.lengthSq() < 0.01) {

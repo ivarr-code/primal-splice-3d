@@ -70,7 +70,14 @@ export class GameEngine {
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
-  private readonly sunOffset = new THREE.Vector3(28, 46, 22);
+  private readonly sunOffset = new THREE.Vector3(38, 60, 30);
+  private readonly shadowWorldUp = new THREE.Vector3(0, 1, 0);
+  private readonly shadowFwd = new THREE.Vector3();
+  private readonly shadowRight = new THREE.Vector3();
+  private readonly shadowUp = new THREE.Vector3();
+  private readonly shadowSnappedTarget = new THREE.Vector3();
+  private shadowMapResolution = 2048;
+  private readonly shadowFrustumExtent = 52;
   private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
   private readonly cameraLookBuffer: CameraLookDelta = { yaw: 0, pitch: 0 };
 
@@ -103,9 +110,9 @@ export class GameEngine {
 
   constructor(targets: EngineMountTargets) {
     // Horizon-matched bright sky & exponential atmospheric fog for behind-the-back TPS vista
-    const skyColor = 0x96d5ee;
+    const skyColor = 0x93d4ee;
     this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.FogExp2(skyColor, 0.0042);
+    this.scene.fog = new THREE.FogExp2(skyColor, 0.0028);
 
     // Optimized renderer with DPR capped at 1.75
     this.renderer = new THREE.WebGLRenderer({
@@ -121,21 +128,21 @@ export class GameEngine {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     // Hemisphere + shadow-casting DirectionalLight (driven dynamically by DayNightSystem)
-    this.hemiLight = new THREE.HemisphereLight(0xcbeeff, 0x5c6b47, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xbce6ff, 0x4b5a3c, 0.66);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4d9, 1.65);
+    this.sunLight = new THREE.DirectionalLight(0xfff3d4, 1.92);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 130;
-    const shadowExtent = 38;
+    this.sunLight.shadow.mapSize.set(this.shadowMapResolution, this.shadowMapResolution);
+    this.sunLight.shadow.camera.near = 4;
+    this.sunLight.shadow.camera.far = 195;
+    const shadowExtent = this.shadowFrustumExtent;
     this.sunLight.shadow.camera.left = -shadowExtent;
     this.sunLight.shadow.camera.right = shadowExtent;
     this.sunLight.shadow.camera.top = shadowExtent;
     this.sunLight.shadow.camera.bottom = -shadowExtent;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -391,8 +398,18 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-    this.sunLight.castShadow = !isLow;
-    this.renderer.shadowMap.enabled = !isLow;
+    // Realistic PCFSoftShadowMap in both modes: 2048x2048 (Normal) vs 1024x1024 (Hemat HP)
+    const targetShadowRes = isLow ? 1024 : 2048;
+    this.sunLight.castShadow = true;
+    this.renderer.shadowMap.enabled = true;
+    if (this.shadowMapResolution !== targetShadowRes) {
+      this.shadowMapResolution = targetShadowRes;
+      this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -730,6 +747,7 @@ export class GameEngine {
         this.player.isMovingOnGround,
         this.player.getCurrentBiome().id,
         this.dayNight.getNightIntensity(),
+        this.player.waterDepth,
       );
       this.world.update(simDt, this.elapsedSeconds);
     }
@@ -754,19 +772,33 @@ export class GameEngine {
   }
 
   private updateShadowCameraFollow(): void {
-    // Snap light follow to coarse world increments to minimize shadow shimmer on movement
-    const snap = 0.5;
-    const sx = Math.round(this.player.position.x / snap) * snap;
-    const sy = Math.round(this.player.position.y / snap) * snap;
-    const sz = Math.round(this.player.position.z / snap) * snap;
+    // True light-space texel snapping eliminates shadow-edge crawling/shimmer while running
+    this.shadowFwd.copy(this.sunOffset).negate().normalize();
+    this.shadowRight.crossVectors(this.shadowWorldUp, this.shadowFwd);
+    if (this.shadowRight.lengthSq() < 1e-5) {
+      this.shadowRight.set(1, 0, 0);
+    } else {
+      this.shadowRight.normalize();
+    }
+    this.shadowUp.crossVectors(this.shadowFwd, this.shadowRight).normalize();
 
-    this.sunLight.target.position.set(sx, sy, sz);
-    this.sunLight.position.set(
-      sx + this.sunOffset.x,
-      sy + this.sunOffset.y,
-      sz + this.sunOffset.z,
-    );
+    const texelWorldSize = (this.shadowFrustumExtent * 2) / this.shadowMapResolution;
+    const target = this.player.position;
+
+    const projR = Math.round(target.dot(this.shadowRight) / texelWorldSize) * texelWorldSize;
+    const projU = Math.round(target.dot(this.shadowUp) / texelWorldSize) * texelWorldSize;
+    const projF = target.dot(this.shadowFwd);
+
+    this.shadowSnappedTarget
+      .set(0, 0, 0)
+      .addScaledVector(this.shadowRight, projR)
+      .addScaledVector(this.shadowUp, projU)
+      .addScaledVector(this.shadowFwd, projF);
+
+    this.sunLight.target.position.copy(this.shadowSnappedTarget);
+    this.sunLight.position.copy(this.shadowSnappedTarget).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
+    this.sunLight.shadow.camera.updateMatrixWorld();
   }
 
   private handleResize(): void {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BiomeId } from '../data/biomes';
-import { getHeight } from '../world/TerrainHeight';
+import { getFreshWaterSurfaceY, getHeight, getWaterDepth } from '../world/TerrainHeight';
 
 export type MutationAttackStyle = 'human' | 'bear' | 'venom' | 'feral';
 
@@ -16,6 +16,16 @@ interface DustParticleSlot {
   duration: number;
   baseScale: number;
   color: THREE.Color;
+}
+
+interface WaterRippleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  duration: number;
+  maxScale: number;
 }
 
 interface FireflySlot {
@@ -35,7 +45,8 @@ interface SlashVfx {
   baseScale: number;
 }
 
-const DUST_POOL_SIZE = 96;
+const DUST_POOL_SIZE = 112;
+const RIPPLE_POOL_SIZE = 28;
 const FIREFLY_POOL_SIZE = 44;
 
 const BIOME_DUST_COLORS: Readonly<Record<BiomeId, number>> = {
@@ -90,6 +101,12 @@ export class VfxSystem {
   private readonly dustPool: DustParticleSlot[] = [];
   private dustCursor = 0;
 
+  private readonly rippleGeo: THREE.RingGeometry;
+  private readonly rippleMat: THREE.MeshBasicMaterial;
+  private readonly rippleMesh: THREE.InstancedMesh;
+  private readonly ripplePool: WaterRippleSlot[] = [];
+  private rippleCursor = 0;
+
   private readonly fireflyGeo: THREE.IcosahedronGeometry;
   private readonly fireflyMat: THREE.MeshBasicMaterial;
   private readonly fireflyMesh: THREE.InstancedMesh;
@@ -141,6 +158,37 @@ export class VfxSystem {
     this.dustMesh.instanceMatrix.needsUpdate = true;
     this.root.add(this.dustMesh);
 
+    // 1b. Pooled InstancedMesh for expanding water wading ripple rings
+    this.rippleGeo = new THREE.RingGeometry(0.32, 0.44, 18);
+    this.rippleGeo.rotateX(-Math.PI / 2);
+    this.rippleMat = new THREE.MeshBasicMaterial({
+      color: 0xe6f9ff,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.rippleMesh = new THREE.InstancedMesh(this.rippleGeo, this.rippleMat, RIPPLE_POOL_SIZE);
+    this.rippleMesh.frustumCulled = false;
+    this.rippleMesh.castShadow = false;
+    this.rippleMesh.receiveShadow = false;
+    this.rippleMesh.renderOrder = 3;
+
+    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
+      this.ripplePool.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        age: 0,
+        duration: 0.6,
+        maxScale: 2.2,
+      });
+      this.rippleMesh.setMatrixAt(i, zeroMatrix);
+    }
+    this.rippleMesh.instanceMatrix.needsUpdate = true;
+    this.root.add(this.rippleMesh);
+
     // 2. Pooled InstancedMesh for atmospheric night fireflies
     this.fireflyGeo = new THREE.IcosahedronGeometry(0.085, 0);
     this.fireflyMat = new THREE.MeshBasicMaterial({
@@ -184,7 +232,8 @@ export class VfxSystem {
   /** Spawns a pooled biome-colored footstep dust puff behind the player. */
   emitFootstepDust(x: number, y: number, z: number, biomeId: BiomeId): void {
     const colorHex = BIOME_DUST_COLORS[biomeId] ?? 0x9fc470;
-    const slot = this.dustPool[this.dustCursor];
+    const idx = this.dustCursor;
+    const slot = this.dustPool[idx];
     this.dustCursor = (this.dustCursor + 1) % DUST_POOL_SIZE;
 
     slot.active = true;
@@ -198,12 +247,58 @@ export class VfxSystem {
     slot.duration = 0.36 + Math.random() * 0.16;
     slot.baseScale = 0.65 + Math.random() * 0.55;
     slot.color.setHex(colorHex);
-    this.dustMesh.setColorAt(this.dustCursor === 0 ? DUST_POOL_SIZE - 1 : this.dustCursor - 1, slot.color);
+    this.dustMesh.setColorAt(idx, slot.color);
     if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
   }
 
-  /** Spawns a circular pooled dust wave ring (for Burst Hop, Sky Dive, Quake Stomp landings). */
+  /** Spawns an expanding water ripple ring and crisp white-blue splash droplets when wading. */
+  emitWaterStep(x: number, z: number, bigSplash = false): void {
+    const waterY = getFreshWaterSurfaceY(x, z) + 0.04;
+
+    // 1. Expanding water ripple ring
+    const rIdx = this.rippleCursor;
+    this.rippleCursor = (this.rippleCursor + 1) % RIPPLE_POOL_SIZE;
+    const ring = this.ripplePool[rIdx];
+    ring.active = true;
+    ring.x = x + (Math.random() - 0.5) * 0.25;
+    ring.y = waterY;
+    ring.z = z + (Math.random() - 0.5) * 0.25;
+    ring.age = 0;
+    ring.duration = bigSplash ? 0.72 : 0.56;
+    ring.maxScale = bigSplash ? 4.4 : 2.35;
+
+    // 2. Crisp white-cyan water splash droplets
+    const dropletCount = bigSplash ? (this.lowGraphics ? 5 : 10) : this.lowGraphics ? 2 : 3;
+    for (let i = 0; i < dropletCount; i++) {
+      const idx = this.dustCursor;
+      this.dustCursor = (this.dustCursor + 1) % DUST_POOL_SIZE;
+      const slot = this.dustPool[idx];
+
+      const angle = Math.random() * Math.PI * 2;
+      const horiz = (bigSplash ? 2.4 : 1.1) + Math.random() * (bigSplash ? 2.2 : 1.3);
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.45;
+      slot.y = waterY + 0.08;
+      slot.z = z + (Math.random() - 0.5) * 0.45;
+      slot.vx = Math.cos(angle) * horiz;
+      slot.vy = (bigSplash ? 2.8 : 1.9) + Math.random() * 1.4;
+      slot.vz = Math.sin(angle) * horiz;
+      slot.age = 0;
+      slot.duration = 0.34 + Math.random() * 0.16;
+      slot.baseScale = 0.52 + Math.random() * 0.45;
+      slot.color.setHex(i % 2 === 0 ? 0xe0f7ff : 0x7dd3fc);
+      this.dustMesh.setColorAt(idx, slot.color);
+    }
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Spawns a circular pooled dust wave ring (auto-switches to water splash ring when in river/lake). */
   spawnDustRing(x: number, y: number, z: number, radius: number, colorHex: number, count = 16): void {
+    const inWater = getWaterDepth(x, z) > 0.15;
+    if (inWater) {
+      this.emitWaterStep(x, z, true);
+    }
+    const effectiveColor = inWater ? 0xbef2ff : colorHex;
     const effectiveCount = this.lowGraphics ? Math.max(6, Math.floor(count * 0.5)) : count;
     for (let i = 0; i < effectiveCount; i++) {
       const idx = this.dustCursor;
@@ -215,7 +310,7 @@ export class VfxSystem {
 
       slot.active = true;
       slot.x = x + Math.cos(angle) * 0.5;
-      slot.y = y + 0.18;
+      slot.y = (inWater ? getFreshWaterSurfaceY(x, z) : y) + 0.18;
       slot.z = z + Math.sin(angle) * 0.5;
       slot.vx = Math.cos(angle) * speed;
       slot.vy = 1.4 + Math.random() * 1.6;
@@ -223,7 +318,7 @@ export class VfxSystem {
       slot.age = 0;
       slot.duration = 0.45 + Math.random() * 0.2;
       slot.baseScale = 0.9 + Math.random() * 0.65;
-      slot.color.setHex(colorHex);
+      slot.color.setHex(effectiveColor);
       this.dustMesh.setColorAt(idx, slot.color);
     }
     if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
@@ -328,22 +423,34 @@ export class VfxSystem {
     isMovingOnGround: boolean,
     biomeId: BiomeId,
     nightIntensity: number,
+    waterDepth = 0,
   ): void {
     this.elapsed += dt;
 
-    // 1. Emit footstep dust puffs while running
+    // 1. Emit footstep dust puffs on land OR water ripple + splashes when wading in river/lake
     if (isMovingOnGround) {
       this.footstepAccum += dt;
-      const interval = this.lowGraphics ? 0.16 : 0.085;
+      const inWater = waterDepth > 0.15;
+      const interval = inWater
+        ? this.lowGraphics
+          ? 0.22
+          : 0.13
+        : this.lowGraphics
+          ? 0.16
+          : 0.085;
       if (this.footstepAccum >= interval) {
         this.footstepAccum = 0;
-        this.emitFootstepDust(playerPos.x, playerPos.y, playerPos.z, biomeId);
+        if (inWater) {
+          this.emitWaterStep(playerPos.x, playerPos.z, false);
+        } else {
+          this.emitFootstepDust(playerPos.x, playerPos.y, playerPos.z, biomeId);
+        }
       }
     } else {
       this.footstepAccum = 0.05;
     }
 
-    // 2. Update pooled dust InstancedMesh
+    // 2. Update pooled dust / splash droplet InstancedMesh
     let dustDirty = false;
     for (let i = 0; i < DUST_POOL_SIZE; i++) {
       const p = this.dustPool[i];
@@ -361,7 +468,7 @@ export class VfxSystem {
         continue;
       }
 
-      p.vy -= 4.2 * dt;
+      p.vy -= 5.2 * dt;
       p.vx *= Math.exp(-3.5 * dt);
       p.vz *= Math.exp(-3.5 * dt);
       p.x += p.vx * dt;
@@ -377,6 +484,36 @@ export class VfxSystem {
     }
     if (dustDirty) {
       this.dustMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 2b. Update pooled water ripple rings
+    let rippleDirty = false;
+    for (let i = 0; i < RIPPLE_POOL_SIZE; i++) {
+      const r = this.ripplePool[i];
+      if (!r.active) continue;
+
+      rippleDirty = true;
+      r.age += dt;
+      const t = r.age / r.duration;
+      if (t >= 1) {
+        r.active = false;
+        this.dummy.position.set(0, -100, 0);
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.rippleMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      const spread = 0.45 + Math.pow(t, 0.72) * r.maxScale;
+      const thickness = Math.max(0.02, 1 - t);
+      this.dummy.position.set(r.x, r.y, r.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(spread, thickness, spread);
+      this.dummy.updateMatrix();
+      this.rippleMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (rippleDirty) {
+      this.rippleMesh.instanceMatrix.needsUpdate = true;
     }
 
     // 3. Update nighttime fireflies around player (auto-off in daylight or low graphics)
@@ -423,9 +560,11 @@ export class VfxSystem {
   }
 
   dispose(): void {
-    this.root.remove(this.dustMesh, this.fireflyMesh);
+    this.root.remove(this.dustMesh, this.rippleMesh, this.fireflyMesh);
     this.dustGeo.dispose();
     this.dustMat.dispose();
+    this.rippleGeo.dispose();
+    this.rippleMat.dispose();
     this.fireflyGeo.dispose();
     this.fireflyMat.dispose();
     this.arcNormalGeo.dispose();

@@ -10,7 +10,7 @@ import { PLAYABLE_RADIUS, SPAWN_CLEAR_RADIUS } from '../data/biomes';
 import type { AssetFactory } from '../core/AssetFactory';
 import type { EventBus } from '../core/EventBus';
 import type { CollisionRegistry } from '../world/CollisionRegistry';
-import { getHeight, getTerrainSlope } from '../world/TerrainHeight';
+import { getHeight, getTerrainSlope, getWaterDepth } from '../world/TerrainHeight';
 import { Animal } from './Animal';
 import { DnaOrb } from './DnaOrb';
 
@@ -669,19 +669,50 @@ export class EntityManager {
   }
 
   private maintainPopulation(playerPos: THREE.Vector3): void {
+    // Distance-aware recycling: gently despawn at most 1 idle, unprovoked regular animal
+    // that wandered very far (> 165u) from the player so active wildlife stays lively nearby
+    const maxIdleDistSq = 165 * 165;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (!a.alive || a.data.isBoss || a.provoked || a.aiState !== 'patrol') continue;
+      const dx = a.position.x - playerPos.x;
+      const dz = a.position.z - playerPos.z;
+      if (dx * dx + dz * dz > maxIdleDistSq) {
+        this.removeAnimal(a);
+        break;
+      }
+    }
+
     const counts = new Map<AnimalId, number>();
     for (const a of this.animals) {
       counts.set(a.data.id, (counts.get(a.data.id) ?? 0) + 1);
     }
 
+    // Prioritize spawning missing species whose biome ring is closest to the player
+    const playerR = Math.hypot(playerPos.x, playerPos.z);
+    const missing = ANIMALS.filter((s) => (counts.get(s.id) ?? 0) < s.populationTarget).sort(
+      (a, b) => {
+        const distA =
+          playerR < a.spawnMinRadius
+            ? a.spawnMinRadius - playerR
+            : playerR > a.spawnMaxRadius
+              ? playerR - a.spawnMaxRadius
+              : 0;
+        const distB =
+          playerR < b.spawnMinRadius
+            ? b.spawnMinRadius - playerR
+            : playerR > b.spawnMaxRadius
+              ? playerR - b.spawnMaxRadius
+              : 0;
+        return distA - distB;
+      },
+    );
+
     let spawnedThisTick = 0;
-    for (const species of ANIMALS) {
-      const current = counts.get(species.id) ?? 0;
-      if (current < species.populationTarget) {
-        if (this.trySpawnSpecies(species, playerPos, 34)) {
-          spawnedThisTick++;
-          if (spawnedThisTick >= 2) break;
-        }
+    for (const species of missing) {
+      if (this.trySpawnSpecies(species, playerPos, 34, true)) {
+        spawnedThisTick++;
+        if (spawnedThisTick >= 3) break;
       }
     }
   }
@@ -690,36 +721,54 @@ export class EntityManager {
     species: AnimalData,
     playerPos: THREE.Vector3,
     minDistFromPlayer: number,
+    preferNearPlayer = false,
   ): boolean {
     const minRSq = species.spawnMinRadius * species.spawnMinRadius;
     const maxRSq = species.spawnMaxRadius * species.spawnMaxRadius;
     const minPlayerSq = minDistFromPlayer * minDistFromPlayer;
 
-    for (let attempt = 0; attempt < 32; attempt++) {
-      const angle = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(minRSq + Math.random() * (maxRSq - minRSq));
-      if (r < SPAWN_CLEAR_RADIUS + 3 || r > PLAYABLE_RADIUS - 4) continue;
+    for (let attempt = 0; attempt < 36; attempt++) {
+      let x = 0;
+      let z = 0;
 
-      const x = Math.cos(angle) * r;
-      const z = Math.sin(angle) * r;
+      // First 14 attempts bias toward a live ring 36..112 units from player when inside species biome
+      if (preferNearPlayer && !species.isBoss && attempt < 14) {
+        const localAngle = Math.random() * Math.PI * 2;
+        const localDist = minDistFromPlayer + 4 + Math.random() * 72;
+        x = playerPos.x + Math.cos(localAngle) * localDist;
+        z = playerPos.z + Math.sin(localAngle) * localDist;
+        const r = Math.hypot(x, z);
+        if (r < species.spawnMinRadius || r > species.spawnMaxRadius) continue;
+      } else {
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(minRSq + Math.random() * (maxRSq - minRSq));
+        x = Math.cos(angle) * r;
+        z = Math.sin(angle) * r;
+      }
+
+      const r = Math.hypot(x, z);
+      if (r < SPAWN_CLEAR_RADIUS + 4 || r > PLAYABLE_RADIUS - 5) continue;
 
       const pdx = x - playerPos.x;
       const pdz = z - playerPos.z;
       if (pdx * pdx + pdz * pdz < minPlayerSq) continue;
 
       const y = getHeight(x, z);
-      if (y < 0.7) continue;
+      if (y < 0.75) continue;
+
+      // Avoid spawning terrestrial animals deep inside lake/river (they can still wade freely)
+      if (species.hoverHeight === 0 && getWaterDepth(x, z) > 0.16) continue;
 
       if (species.hoverHeight === 0 && getTerrainSlope(x, z) > 0.36) continue;
 
-      if (this.collisions.hasOverlap(x, z, species.collisionRadius, species.isBoss ? 1.2 : 0.7)) {
+      if (this.collisions.hasOverlap(x, z, species.collisionRadius, species.isBoss ? 1.4 : 0.7)) {
         continue;
       }
 
       let tooClose = false;
       for (let i = 0; i < this.animals.length; i++) {
         const other = this.animals[i];
-        const minSep = species.collisionRadius + other.data.collisionRadius + 2.5;
+        const minSep = species.collisionRadius + other.data.collisionRadius + 2.6;
         const dx = x - other.position.x;
         const dz = z - other.position.z;
         if (dx * dx + dz * dz < minSep * minSep) {

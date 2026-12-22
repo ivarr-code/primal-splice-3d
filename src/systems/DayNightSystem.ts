@@ -19,99 +19,99 @@ interface LightingKeyframe {
 
 const KEYFRAMES: readonly LightingKeyframe[] = [
   {
-    // Midnight (0.00)
+    // Midnight (0.00) — crisp moonlit shadows with deep indigo bounce
     t: 0.0,
-    sky: new THREE.Color(0x0c162b),
-    sun: new THREE.Color(0x7aa4ff),
-    hemiSky: new THREE.Color(0x283e6e),
-    hemiGround: new THREE.Color(0x131b26),
-    sunIntensity: 0.52,
-    hemiIntensity: 0.44,
-    fogDensity: 0.0056,
+    sky: new THREE.Color(0x0b152a),
+    sun: new THREE.Color(0x88b2ff),
+    hemiSky: new THREE.Color(0x233866),
+    hemiGround: new THREE.Color(0x0f1621),
+    sunIntensity: 0.66,
+    hemiIntensity: 0.34,
+    fogDensity: 0.0039,
     starAlpha: 0.95,
   },
   {
-    // Dawn pink-violet (0.12)
+    // Dawn pink-violet (0.12) — long soft amber shadows
     t: 0.12,
     sky: new THREE.Color(0xc98ca7),
-    sun: new THREE.Color(0xffb58a),
-    hemiSky: new THREE.Color(0xe6b6c9),
-    hemiGround: new THREE.Color(0x4a454d),
-    sunIntensity: 1.08,
-    hemiIntensity: 0.68,
-    fogDensity: 0.0048,
+    sun: new THREE.Color(0xffb485),
+    hemiSky: new THREE.Color(0xdcb0c4),
+    hemiGround: new THREE.Color(0x3f3a42),
+    sunIntensity: 1.32,
+    hemiIntensity: 0.56,
+    fogDensity: 0.0033,
     starAlpha: 0.15,
   },
   {
-    // Morning bright blue (0.24)
+    // Morning bright blue (0.24) — rich sunlit contrast & grounded shadows
     t: 0.24,
-    sky: new THREE.Color(0x96d5ee),
-    sun: new THREE.Color(0xfff4d9),
-    hemiSky: new THREE.Color(0xcbeeff),
-    hemiGround: new THREE.Color(0x5c6b47),
-    sunIntensity: 1.65,
-    hemiIntensity: 0.85,
-    fogDensity: 0.0042,
+    sky: new THREE.Color(0x93d4ee),
+    sun: new THREE.Color(0xfff3d4),
+    hemiSky: new THREE.Color(0xbce6ff),
+    hemiGround: new THREE.Color(0x4b5a3c),
+    sunIntensity: 1.92,
+    hemiIntensity: 0.66,
+    fogDensity: 0.0028,
     starAlpha: 0.0,
   },
   {
     // High noon / afternoon (0.48)
     t: 0.48,
-    sky: new THREE.Color(0x88cef0),
+    sky: new THREE.Color(0x84ccf0),
     sun: new THREE.Color(0xfff8e6),
-    hemiSky: new THREE.Color(0xd8f3ff),
-    hemiGround: new THREE.Color(0x61734a),
-    sunIntensity: 1.72,
-    hemiIntensity: 0.9,
-    fogDensity: 0.004,
+    hemiSky: new THREE.Color(0xc9ecff),
+    hemiGround: new THREE.Color(0x526341),
+    sunIntensity: 2.02,
+    hemiIntensity: 0.72,
+    fogDensity: 0.0026,
     starAlpha: 0.0,
   },
   {
-    // Golden sunset / Dusk (0.64)
+    // Golden sunset / Dusk (0.64) — dramatic long warm shadows
     t: 0.64,
-    sky: new THREE.Color(0xde8452),
-    sun: new THREE.Color(0xff944d),
-    hemiSky: new THREE.Color(0xffbd8a),
-    hemiGround: new THREE.Color(0x543c33),
-    sunIntensity: 1.22,
-    hemiIntensity: 0.66,
-    fogDensity: 0.0048,
+    sky: new THREE.Color(0xdc824f),
+    sun: new THREE.Color(0xff8f47),
+    hemiSky: new THREE.Color(0xf5b182),
+    hemiGround: new THREE.Color(0x453028),
+    sunIntensity: 1.52,
+    hemiIntensity: 0.52,
+    fogDensity: 0.0033,
     starAlpha: 0.12,
   },
   {
     // Twilight transition into night (0.74)
     t: 0.74,
-    sky: new THREE.Color(0x20284d),
-    sun: new THREE.Color(0x7c96e6),
-    hemiSky: new THREE.Color(0x3a4a7a),
-    hemiGround: new THREE.Color(0x1b2030),
-    sunIntensity: 0.62,
-    hemiIntensity: 0.48,
-    fogDensity: 0.0054,
+    sky: new THREE.Color(0x1f274c),
+    sun: new THREE.Color(0x829ee8),
+    hemiSky: new THREE.Color(0x31406b),
+    hemiGround: new THREE.Color(0x171b29),
+    sunIntensity: 0.74,
+    hemiIntensity: 0.38,
+    fogDensity: 0.0038,
     starAlpha: 0.75,
   },
   {
     // Deep night (0.86)
     t: 0.86,
-    sky: new THREE.Color(0x0c162b),
-    sun: new THREE.Color(0x7aa4ff),
-    hemiSky: new THREE.Color(0x283e6e),
-    hemiGround: new THREE.Color(0x131b26),
-    sunIntensity: 0.52,
-    hemiIntensity: 0.44,
-    fogDensity: 0.0056,
+    sky: new THREE.Color(0x0b152a),
+    sun: new THREE.Color(0x88b2ff),
+    hemiSky: new THREE.Color(0x233866),
+    hemiGround: new THREE.Color(0x0f1621),
+    sunIntensity: 0.66,
+    hemiIntensity: 0.34,
+    fogDensity: 0.0039,
     starAlpha: 0.95,
   },
   {
     // Wrap to midnight (1.00)
     t: 1.0,
-    sky: new THREE.Color(0x0c162b),
-    sun: new THREE.Color(0x7aa4ff),
-    hemiSky: new THREE.Color(0x283e6e),
-    hemiGround: new THREE.Color(0x131b26),
-    sunIntensity: 0.52,
-    hemiIntensity: 0.44,
-    fogDensity: 0.0056,
+    sky: new THREE.Color(0x0b152a),
+    sun: new THREE.Color(0x88b2ff),
+    hemiSky: new THREE.Color(0x233866),
+    hemiGround: new THREE.Color(0x0f1621),
+    sunIntensity: 0.66,
+    hemiIntensity: 0.34,
+    fogDensity: 0.0039,
     starAlpha: 0.95,
   },
 ];
@@ -157,7 +157,7 @@ export class DayNightSystem {
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.18 + Math.random() * 0.8); // Upper hemisphere above horizon
-      const r = 460;
+      const r = 640;
       positions[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
       positions[i * 3 + 1] = Math.cos(phi) * r;
       positions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
@@ -287,21 +287,20 @@ export class DayNightSystem {
       this.starMat.opacity = starAlpha * 0.9;
     }
 
-    // Arc directional light across the sky: day sun moves East -> Overhead -> West,
-    // night moon takes a high gentle arc so shadows never invert horizontally underground.
+    // Arc directional light across the sky with generous distance so ±52 shadow frustum never clips tall ruins/trees
     const isDayArc = t >= 0.1 && t <= 0.72;
     if (isDayArc) {
       const dayProgress = (t - 0.1) / 0.62; // 0 (East) -> 0.5 (Zenith) -> 1 (West)
       const angle = dayProgress * Math.PI;
-      const horiz = Math.cos(angle) * 52;
-      const elev = 18 + Math.sin(angle) * 40;
-      this.lightOffset.set(horiz, elev, 20 + Math.sin(angle) * 10);
+      const horiz = Math.cos(angle) * 68;
+      const elev = 28 + Math.sin(angle) * 48;
+      this.lightOffset.set(horiz, elev, 26 + Math.sin(angle) * 14);
     } else {
       const nightProgress = t > 0.72 ? (t - 0.72) / 0.38 : (t + 0.28) / 0.38;
       const angle = Math.min(1, Math.max(0, nightProgress)) * Math.PI;
-      const horiz = Math.cos(angle) * 44;
-      const elev = 22 + Math.sin(angle) * 28;
-      this.lightOffset.set(-horiz, elev, -18);
+      const horiz = Math.cos(angle) * 58;
+      const elev = 32 + Math.sin(angle) * 34;
+      this.lightOffset.set(-horiz, elev, -24);
     }
   }
 }

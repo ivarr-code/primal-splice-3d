@@ -64,7 +64,7 @@ export class CameraRig {
     this.maxZoom = options.maxZoom ?? 1.65;
     this.followSmoothness = options.followSmoothness ?? 12.0;
 
-    this.camera = new THREE.PerspectiveCamera(options.fov ?? 54, aspect, 0.35, 900);
+    this.camera = new THREE.PerspectiveCamera(options.fov ?? 54, aspect, 0.35, 1300);
   }
 
   /** Horizontal look yaw (radians) used for camera-relative movement & aim. */
@@ -128,8 +128,8 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Gentle cinematic orbit over the concentric island for the Start Overlay background. */
-  updateMenuOrbit(dt: number, radius = 64, height = 34, speed = 0.08): void {
+  /** Gentle cinematic orbit over the expanded concentric island for the Start Overlay background. */
+  updateMenuOrbit(dt: number, radius = 98, height = 46, speed = 0.065): void {
     this.orbitAngle += dt * speed;
     const camX = Math.cos(this.orbitAngle) * radius;
     const camZ = Math.sin(this.orbitAngle) * radius;

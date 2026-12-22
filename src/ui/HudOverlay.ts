@@ -16,6 +16,12 @@ import type {
 import type { Animal } from '../entities/Animal';
 import type { DnaOrb } from '../entities/DnaOrb';
 import { formatSurvivalTime } from '../systems/LeaderboardService';
+import {
+  getLakeRadiusAtAngle,
+  getRiverPolyline,
+  LAKE_CENTER_X,
+  LAKE_CENTER_Z,
+} from '../world/TerrainHeight';
 
 const SLOT_LABELS = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'] as const;
 const SKILL_KEY_LABELS = ['1 / Q', '2 / E', '3 / R'] as const;
@@ -797,6 +803,51 @@ export class HudOverlay {
     drawRing(BIOMES[2].maxRadius, '#9c5a34', 'rgba(255,255,255,0.22)');
     drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
     drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
+
+    // Clip freshwater features cleanly to the island circle
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.485, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Winding shallow river path from lake to coastal estuary
+    const riverPts = getRiverPolyline();
+    if (riverPts.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(cx + riverPts[0].x * scale, cy + riverPts[0].z * scale);
+      for (let i = 1; i < riverPts.length; i++) {
+        ctx.lineTo(cx + riverPts[i].x * scale, cy + riverPts[i].z * scale);
+      }
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // Soft sandy riverbank halo
+      ctx.strokeStyle = 'rgba(216, 195, 142, 0.55)';
+      ctx.lineWidth = Math.max(4.4, 15.5 * scale);
+      ctx.stroke();
+      // Crystal turquoise river water
+      ctx.strokeStyle = '#32c8d8';
+      ctx.lineWidth = Math.max(2.6, 11.5 * scale);
+      ctx.stroke();
+    }
+
+    // Natural freshwater lake basin
+    ctx.beginPath();
+    const lakeSamples = 20;
+    for (let i = 0; i <= lakeSamples; i++) {
+      const theta = (i / lakeSamples) * Math.PI * 2;
+      const rad = getLakeRadiusAtAngle(theta) * scale;
+      const lx = cx + LAKE_CENTER_X * scale + Math.cos(theta) * rad;
+      const ly = cy + LAKE_CENTER_Z * scale + Math.sin(theta) * rad;
+      if (i === 0) ctx.moveTo(lx, ly);
+      else ctx.lineTo(lx, ly);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#2ec4d6';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(216, 195, 142, 0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
 
     // Wildlife & Boss dots colored by Tier / Boss Theme
     const bossPulse = 4.2 + Math.sin(elapsed * 6) * 1.1;

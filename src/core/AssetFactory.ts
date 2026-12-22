@@ -425,12 +425,14 @@ export class AssetFactory {
       leftPivot.position.set(-wx, wy, 0.05);
       const leftMesh = new THREE.Mesh(geoSet.leftWing, material);
       leftMesh.castShadow = true;
+      leftMesh.receiveShadow = true;
       leftPivot.add(leftMesh);
 
       const rightPivot = new THREE.Group();
       rightPivot.position.set(wx, wy, 0.05);
       const rightMesh = new THREE.Mesh(geoSet.rightWing, material);
       rightMesh.castShadow = true;
+      rightMesh.receiveShadow = true;
       rightPivot.add(rightMesh);
 
       bodyGroup.add(leftPivot, rightPivot);
@@ -443,6 +445,7 @@ export class AssetFactory {
       tailPivot.position.set(...geoSet.tailPos);
       const tailMesh = new THREE.Mesh(geoSet.tail, material);
       tailMesh.castShadow = true;
+      tailMesh.receiveShadow = true;
       tailPivot.add(tailMesh);
       bodyGroup.add(tailPivot);
     }
@@ -454,12 +457,14 @@ export class AssetFactory {
       leftClawPivot.position.set(-cx, cy, cz);
       const lcMesh = new THREE.Mesh(geoSet.leftClaw, material);
       lcMesh.castShadow = true;
+      lcMesh.receiveShadow = true;
       leftClawPivot.add(lcMesh);
 
       const rightClawPivot = new THREE.Group();
       rightClawPivot.position.set(cx, cy, cz);
       const rcMesh = new THREE.Mesh(geoSet.rightClaw, material);
       rcMesh.castShadow = true;
+      rcMesh.receiveShadow = true;
       rightClawPivot.add(rcMesh);
 
       bodyGroup.add(leftClawPivot, rightClawPivot);
@@ -1226,6 +1231,435 @@ export class AssetFactory {
         geometry: new THREE.IcosahedronGeometry(0.4, 0),
         color: mainColor,
         position: [-0.36, 0.3, -0.22],
+      },
+    ]);
+  }
+
+  /** Fallen tree log lying along local Z (~5.6 units long) with broken branches & moss patches. */
+  createFallenTreeGeometry(): THREE.BufferGeometry {
+    return mergeColoredParts([
+      // Main fallen trunk (horizontal along Z)
+      {
+        geometry: new THREE.CylinderGeometry(0.32, 0.48, 5.5, 7),
+        color: 0x62432f,
+        position: [0, 0.36, 0],
+        rotation: [Math.PI / 2, 0, 0],
+      },
+      // Inner split wood end caps
+      {
+        geometry: new THREE.CylinderGeometry(0.38, 0.38, 0.08, 7),
+        color: 0xc29b6e,
+        position: [0, 0.36, -2.74],
+        rotation: [Math.PI / 2, 0, 0],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.24, 0.24, 0.08, 7),
+        color: 0xb88f60,
+        position: [0, 0.36, 2.74],
+        rotation: [Math.PI / 2, 0, 0],
+      },
+      // Snapped stub branches
+      {
+        geometry: new THREE.CylinderGeometry(0.08, 0.17, 1.35, 5),
+        color: 0x543827,
+        position: [0.46, 0.68, 0.85],
+        rotation: [0.35, 0.2, -0.78],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.07, 0.14, 1.15, 5),
+        color: 0x6a4934,
+        position: [-0.42, 0.62, -0.75],
+        rotation: [-0.25, -0.3, 0.72],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.06, 0.12, 0.9, 5),
+        color: 0x5a3c29,
+        position: [0.22, 0.74, 1.95],
+        rotation: [0.55, 0.15, -0.42],
+      },
+      // Mossy green cushions clinging to top of log
+      {
+        geometry: new THREE.DodecahedronGeometry(0.34, 0),
+        color: 0x4b8f42,
+        position: [0.05, 0.72, -0.95],
+        scale: [1.1, 0.42, 1.8],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.28, 0),
+        color: 0x5ca64c,
+        position: [-0.08, 0.68, 0.62],
+        scale: [0.95, 0.38, 1.5],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.24, 0),
+        color: 0x3e7a3b,
+        position: [0.06, 0.64, 1.65],
+        scale: [0.9, 0.35, 1.1],
+      },
+    ]);
+  }
+
+  /** Weathered tree stump placed near the root end of a fallen tree. */
+  createTreeStumpGeometry(): THREE.BufferGeometry {
+    return mergeColoredParts([
+      {
+        geometry: new THREE.CylinderGeometry(0.46, 0.68, 0.85, 7),
+        color: 0x5c3e2b,
+        position: [0, 0.4, 0],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.4, 0.4, 0.08, 7),
+        color: 0xc9a374,
+        position: [0, 0.82, 0],
+      },
+      // Root buttresses
+      {
+        geometry: new THREE.BoxGeometry(0.26, 0.34, 0.52),
+        color: 0x4d3322,
+        position: [0.44, 0.17, 0.22],
+        rotation: [0, 0.6, -0.35],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.26, 0.34, 0.52),
+        color: 0x4d3322,
+        position: [-0.42, 0.17, -0.18],
+        rotation: [0, -0.5, 0.35],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.22, 0),
+        color: 0x4b8f42,
+        position: [-0.28, 0.58, 0.28],
+        scale: [1.1, 0.5, 1.0],
+      },
+    ]);
+  }
+
+  /** Ancient crumbling stone wall segment (~4.6 wide x 2.8 tall x 0.85 thick) aligned along local X. */
+  createRuinWallSegmentGeometry(scorched: boolean): THREE.BufferGeometry {
+    const stoneMain = scorched ? 0x4a3d3c : 0x878b8c;
+    const stoneDark = scorched ? 0x332929 : 0x676b6d;
+    const stoneLight = scorched ? 0x624d47 : 0x9ea2a0;
+    const accent = scorched ? 0x261d1e : 0x4a8244; // Charred stone vs moss/vines
+
+    return mergeColoredParts([
+      // Heavy foundation plinth
+      {
+        geometry: new THREE.BoxGeometry(4.65, 0.55, 0.96),
+        color: stoneDark,
+        position: [0, 0.25, 0],
+      },
+      // Left tall fractured wall section
+      {
+        geometry: new THREE.BoxGeometry(1.75, 2.35, 0.8),
+        color: stoneMain,
+        position: [-1.32, 1.45, 0],
+      },
+      // Center stepped middle masonry
+      {
+        geometry: new THREE.BoxGeometry(1.45, 1.55, 0.78),
+        color: stoneLight,
+        position: [0.18, 1.05, 0.02],
+      },
+      // Right jagged broken block section
+      {
+        geometry: new THREE.BoxGeometry(1.35, 1.95, 0.8),
+        color: stoneMain,
+        position: [1.48, 1.25, -0.02],
+      },
+      // Uneven top capstones
+      {
+        geometry: new THREE.BoxGeometry(0.82, 0.44, 0.72),
+        color: stoneLight,
+        position: [-1.55, 2.74, 0.02],
+        rotation: [0.04, 0.08, -0.06],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.68, 0.38, 0.7),
+        color: stoneDark,
+        position: [1.36, 2.32, 0],
+        rotation: [-0.04, -0.1, 0.08],
+      },
+      // Moss / vine drape (Zone 1-2) or scorched crack crust (Zone 3)
+      {
+        geometry: new THREE.BoxGeometry(1.15, 0.26, 0.88),
+        color: accent,
+        position: [-1.05, 2.52, 0],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.42, 1.05, 0.88),
+        color: accent,
+        position: [0.55, 1.28, 0.02],
+        rotation: [0, 0, 0.06],
+      },
+      // Fallen masonry block resting at wall foot
+      {
+        geometry: new THREE.BoxGeometry(0.75, 0.48, 0.62),
+        color: stoneDark,
+        position: [0.15, 0.24, 0.72],
+        rotation: [0.12, 0.45, 0.06],
+      },
+    ]);
+  }
+
+  /** Ancient broken octagonal stone pillar (~3.3 tall). */
+  createRuinPillarGeometry(scorched: boolean): THREE.BufferGeometry {
+    const stoneMain = scorched ? 0x4c3e3c : 0x8d9292;
+    const stoneDark = scorched ? 0x322828 : 0x6a6e70;
+    const accent = scorched ? 0x261d1e : 0x4f8a48;
+
+    return mergeColoredParts([
+      {
+        geometry: new THREE.BoxGeometry(1.32, 0.48, 1.32),
+        color: stoneDark,
+        position: [0, 0.24, 0],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.46, 0.52, 2.45, 8),
+        color: stoneMain,
+        position: [0, 1.65, 0],
+      },
+      // Fractured angled top drum
+      {
+        geometry: new THREE.CylinderGeometry(0.38, 0.46, 0.62, 7),
+        color: stoneDark,
+        position: [0.04, 3.02, -0.02],
+        rotation: [0.14, 0.3, -0.18],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.28, 0),
+        color: accent,
+        position: [-0.36, 0.56, 0.36],
+        scale: [1.1, 0.55, 1.0],
+      },
+    ]);
+  }
+
+  /** Wide partial stone archway (open clearance ~4.2 wide x 3.7 tall for 5/5 chimera + TPS camera). */
+  createRuinArchGeometry(scorched: boolean): THREE.BufferGeometry {
+    const stoneMain = scorched ? 0x4c3d3b : 0x8c9091;
+    const stoneDark = scorched ? 0x312727 : 0x65696b;
+    const stoneLight = scorched ? 0x634d47 : 0xa3a7a5;
+    const accent = scorched ? 0x241c1d : 0x4b8644;
+
+    return mergeColoredParts([
+      // Left pier & base
+      {
+        geometry: new THREE.BoxGeometry(1.35, 0.55, 1.35),
+        color: stoneDark,
+        position: [-2.55, 0.25, 0],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.98, 3.6, 0.98),
+        color: stoneMain,
+        position: [-2.55, 2.25, 0],
+      },
+      // Right pier & base
+      {
+        geometry: new THREE.BoxGeometry(1.35, 0.55, 1.35),
+        color: stoneDark,
+        position: [2.55, 0.25, 0],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.98, 3.3, 0.98),
+        color: stoneMain,
+        position: [2.55, 2.1, 0],
+      },
+      // Broken top lintel spanning left -> center-right
+      {
+        geometry: new THREE.BoxGeometry(4.15, 0.72, 1.12),
+        color: stoneLight,
+        position: [-1.05, 4.18, 0],
+        rotation: [0, 0, -0.04],
+      },
+      // Shorter broken lintel stub on right pier
+      {
+        geometry: new THREE.BoxGeometry(1.55, 0.66, 1.08),
+        color: stoneLight,
+        position: [2.25, 3.88, 0],
+        rotation: [0, 0, 0.08],
+      },
+      // Moss / scorched top cap
+      {
+        geometry: new THREE.BoxGeometry(1.6, 0.24, 1.18),
+        color: accent,
+        position: [-2.05, 4.58, 0],
+      },
+    ]);
+  }
+
+  /** Scattered ruin rubble stones on the ground. */
+  createRuinRubbleGeometry(scorched: boolean): THREE.BufferGeometry {
+    const c1 = scorched ? 0x453837 : 0x808586;
+    const c2 = scorched ? 0x332828 : 0x676c6e;
+    const c3 = scorched ? 0x5c4842 : 0x9aa09e;
+
+    return mergeColoredParts([
+      {
+        geometry: new THREE.BoxGeometry(0.76, 0.42, 0.62),
+        color: c1,
+        position: [0, 0.2, 0],
+        rotation: [0.1, 0.35, -0.08],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.56, 0.34, 0.48),
+        color: c2,
+        position: [0.64, 0.16, 0.34],
+        rotation: [-0.08, 1.1, 0.14],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.32, 0),
+        color: c3,
+        position: [-0.52, 0.18, 0.32],
+        scale: [1.1, 0.65, 0.9],
+      },
+    ]);
+  }
+
+  /** Smooth rounded river cobbles & wet bank stones. */
+  createRiverStoneGeometry(): THREE.BufferGeometry {
+    return mergeColoredParts([
+      {
+        geometry: new THREE.IcosahedronGeometry(0.68, 1),
+        color: 0x8e9391,
+        position: [0, 0.26, 0],
+        scale: [1.28, 0.56, 1.05],
+      },
+      {
+        geometry: new THREE.IcosahedronGeometry(0.42, 1),
+        color: 0xa4a69d,
+        position: [0.56, 0.18, 0.28],
+        scale: [1.15, 0.52, 0.92],
+      },
+      {
+        geometry: new THREE.IcosahedronGeometry(0.32, 1),
+        color: 0x767c7c,
+        position: [-0.46, 0.14, -0.22],
+        scale: [1.05, 0.5, 1.1],
+      },
+    ]);
+  }
+
+  /** Lakeside & riverbank reed / alang-alang grass cluster with cattail stalks. */
+  createReedsGeometry(): THREE.BufferGeometry {
+    return mergeColoredParts([
+      {
+        geometry: new THREE.ConeGeometry(0.09, 1.45, 4),
+        color: 0x4f9442,
+        position: [0, 0.72, 0],
+        rotation: [0.08, 0, 0.06],
+      },
+      {
+        geometry: new THREE.ConeGeometry(0.08, 1.25, 4),
+        color: 0x62ab4b,
+        position: [0.22, 0.62, 0.12],
+        rotation: [-0.14, 0.4, -0.18],
+      },
+      {
+        geometry: new THREE.ConeGeometry(0.08, 1.32, 4),
+        color: 0x3e7d39,
+        position: [-0.2, 0.65, -0.1],
+        rotation: [0.16, -0.3, 0.2],
+      },
+      {
+        geometry: new THREE.ConeGeometry(0.07, 1.05, 4),
+        color: 0x74b854,
+        position: [0.1, 0.52, -0.22],
+        rotation: [-0.22, 0.2, 0.08],
+      },
+      // Cattail stalk & brown fuzzy head
+      {
+        geometry: new THREE.CylinderGeometry(0.025, 0.03, 1.55, 4),
+        color: 0x4c853d,
+        position: [-0.08, 0.78, 0.18],
+        rotation: [0.06, 0, -0.1],
+      },
+      {
+        geometry: new THREE.CylinderGeometry(0.065, 0.065, 0.28, 5),
+        color: 0x6b4428,
+        position: [-0.13, 1.4, 0.22],
+        rotation: [0.06, 0, -0.1],
+      },
+    ]);
+  }
+
+  /** Zone 3 jagged volcanic crater crystal formation. */
+  createCraterCrystalGeometry(): THREE.BufferGeometry {
+    return mergeColoredParts([
+      {
+        geometry: new THREE.ConeGeometry(0.42, 2.15, 5),
+        color: 0xc026d3,
+        position: [0, 1.0, 0],
+        rotation: [0.12, 0.2, -0.16],
+      },
+      {
+        geometry: new THREE.ConeGeometry(0.32, 1.55, 5),
+        color: 0xe879f9,
+        position: [0.44, 0.72, 0.22],
+        rotation: [-0.18, 0.8, -0.38],
+      },
+      {
+        geometry: new THREE.ConeGeometry(0.28, 1.3, 5),
+        color: 0x9333ea,
+        position: [-0.36, 0.6, -0.18],
+        rotation: [0.22, -0.5, 0.34],
+      },
+      {
+        geometry: new THREE.DodecahedronGeometry(0.55, 0),
+        color: 0x423035,
+        position: [0, 0.24, 0],
+        scale: [1.3, 0.55, 1.2],
+      },
+    ]);
+  }
+
+  /** Zone 3 sun-bleached giant prehistoric fossil ribs emerging from desert sand. */
+  createFossilBoneGeometry(): THREE.BufferGeometry {
+    const bone = 0xe5dcc8;
+    const boneShade = 0xc9be9f;
+    return mergeColoredParts([
+      // Spine ridge buried slightly in sand
+      {
+        geometry: new THREE.CylinderGeometry(0.18, 0.22, 3.2, 5),
+        color: boneShade,
+        position: [0, 0.22, 0],
+        rotation: [Math.PI / 2, 0, 0],
+      },
+      // 3 pairs of curved prehistoric ribs arching upward
+      {
+        geometry: new THREE.BoxGeometry(0.16, 1.45, 0.2),
+        color: bone,
+        position: [-0.52, 0.76, -0.95],
+        rotation: [0.06, 0, 0.34],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.16, 1.38, 0.2),
+        color: bone,
+        position: [0.48, 0.72, -0.95],
+        rotation: [-0.04, 0, -0.36],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.18, 1.78, 0.22),
+        color: bone,
+        position: [-0.62, 0.92, 0],
+        rotation: [0, 0, 0.32],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.18, 1.65, 0.22),
+        color: bone,
+        position: [0.58, 0.86, 0],
+        rotation: [0, 0, -0.34],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.15, 1.25, 0.18),
+        color: boneShade,
+        position: [-0.46, 0.66, 0.95],
+        rotation: [-0.08, 0, 0.36],
+      },
+      {
+        geometry: new THREE.BoxGeometry(0.15, 1.15, 0.18),
+        color: boneShade,
+        position: [0.44, 0.6, 0.95],
+        rotation: [0.06, 0, -0.38],
       },
     ]);
   }
