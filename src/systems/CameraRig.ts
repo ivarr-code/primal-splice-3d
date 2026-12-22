@@ -1,26 +1,42 @@
 import * as THREE from 'three';
+import { WATER_LEVEL } from '../data/biomes';
+import { getHeight } from '../world/TerrainHeight';
 
 export interface CameraRigOptions {
-  baseOffset?: THREE.Vector3;
-  lookAtHeightOffset?: number;
-  followSmoothness?: number;
+  baseDistance?: number;
+  defaultPitchDeg?: number;
+  minPitchDeg?: number;
+  maxPitchDeg?: number;
   minZoom?: number;
   maxZoom?: number;
+  followSmoothness?: number;
   fov?: number;
 }
 
+const DEG2RAD = Math.PI / 180;
+
 /**
- * Top-down third-person camera rig (~50° downward angle) with smooth target tracking,
- * bounded mouse-wheel zoom, and scaleFactor support for future mutation zoom-out.
+ * Behind-the-back Third-Person camera rig driven by spherical coordinates (yaw, pitch, distance).
+ * - Default pitch ~18° above horizontal (clamped 5°–55°)
+ * - Default distance ~8.0 units at 0/5 DNA, scaling smoothly out via scaleFactor (~11.8 at 5/5 DNA)
+ * - Terrain anti-clipping guarantees camera never intersects hillsides
+ * - Supports mouse-wheel zoom and cinematic menu orbit over the island
  */
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
 
-  private readonly baseOffset: THREE.Vector3;
-  private readonly lookAtHeightOffset: number;
-  private readonly followSmoothness: number;
+  private readonly baseDistance: number;
+  private readonly minPitch: number;
+  private readonly maxPitch: number;
   private readonly minZoom: number;
   private readonly maxZoom: number;
+  private readonly followSmoothness: number;
+
+  // yaw = horizontal direction the camera is looking toward (Math.PI = looking -Z / North)
+  private targetYaw = Math.PI;
+  private currentYaw = Math.PI;
+  private targetPitch: number;
+  private currentPitch: number;
 
   private targetZoom = 1.0;
   private currentZoom = 1.0;
@@ -34,23 +50,74 @@ export class CameraRig {
   private orbitAngle = 0.5;
 
   constructor(aspect: number, options: CameraRigOptions = {}) {
-    this.baseOffset = options.baseOffset?.clone() ?? new THREE.Vector3(0, 16, 14);
-    this.lookAtHeightOffset = options.lookAtHeightOffset ?? 1.1;
-    this.followSmoothness = options.followSmoothness ?? 7.5;
-    this.minZoom = options.minZoom ?? 0.65;
-    this.maxZoom = options.maxZoom ?? 1.85;
+    this.baseDistance = options.baseDistance ?? 8.0;
+    this.minPitch = (options.minPitchDeg ?? 5) * DEG2RAD;
+    this.maxPitch = (options.maxPitchDeg ?? 55) * DEG2RAD;
+    this.targetPitch = (options.defaultPitchDeg ?? 18) * DEG2RAD;
+    this.currentPitch = this.targetPitch;
+    this.minZoom = options.minZoom ?? 0.72;
+    this.maxZoom = options.maxZoom ?? 1.65;
+    this.followSmoothness = options.followSmoothness ?? 12.0;
 
-    this.camera = new THREE.PerspectiveCamera(options.fov ?? 48, aspect, 0.5, 650);
+    this.camera = new THREE.PerspectiveCamera(options.fov ?? 54, aspect, 0.35, 900);
+  }
+
+  /** Horizontal look yaw (radians) used for camera-relative movement & aim. */
+  getYaw(): number {
+    return this.currentYaw;
+  }
+
+  /** External scale multiplier (grows with mutations so large chimera parts stay clear of camera). */
+  get scaleFactor(): number {
+    return this.targetScaleFactor;
+  }
+
+  set scaleFactor(value: number) {
+    this.targetScaleFactor = Math.max(0.75, Math.min(2.4, value));
+  }
+
+  /** Rotates behind-the-back camera smoothly from mouse or touch drag deltas. */
+  rotate(deltaYaw: number, deltaPitch: number): void {
+    if (deltaYaw !== 0) {
+      this.targetYaw -= deltaYaw;
+    }
+    if (deltaPitch !== 0) {
+      this.targetPitch = Math.max(
+        this.minPitch,
+        Math.min(this.maxPitch, this.targetPitch + deltaPitch),
+      );
+    }
+  }
+
+  resetAngles(yaw = Math.PI, pitchDeg = 18): void {
+    this.targetYaw = yaw;
+    this.currentYaw = yaw;
+    this.targetPitch = Math.max(this.minPitch, Math.min(this.maxPitch, pitchDeg * DEG2RAD));
+    this.currentPitch = this.targetPitch;
+  }
+
+  applyZoomDelta(delta: number): void {
+    if (delta === 0) return;
+    this.targetZoom = Math.max(
+      this.minZoom,
+      Math.min(this.maxZoom, this.targetZoom + delta * 0.14),
+    );
+  }
+
+  resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
   }
 
   /** Gentle cinematic orbit over the concentric island for the Start Overlay background. */
-  updateMenuOrbit(dt: number, radius = 64, height = 38, speed = 0.08): void {
+  updateMenuOrbit(dt: number, radius = 64, height = 34, speed = 0.08): void {
     this.orbitAngle += dt * speed;
     const camX = Math.cos(this.orbitAngle) * radius;
     const camZ = Math.sin(this.orbitAngle) * radius;
 
     this.desiredPosition.set(camX, height, camZ);
-    this.desiredLookTarget.set(0, 3.5, 0);
+    this.desiredLookTarget.set(0, 4.0, 0);
 
     if (!this.initialized) {
       this.camera.position.copy(this.desiredPosition);
@@ -68,50 +135,45 @@ export class CameraRig {
 
   snapToTarget(targetPosition: THREE.Vector3): void {
     this.initialized = false;
+    this.currentYaw = this.targetYaw;
+    this.currentPitch = this.targetPitch;
+    this.currentZoom = this.targetZoom;
+    this.currentScaleFactor = this.targetScaleFactor;
     this.update(1, targetPosition);
   }
 
-  /** External scale multiplier (e.g. > 1.0 for larger mutated creatures in Phase 3+). */
-  get scaleFactor(): number {
-    return this.targetScaleFactor;
-  }
-
-  set scaleFactor(value: number) {
-    this.targetScaleFactor = Math.max(0.6, Math.min(3.0, value));
-  }
-
-  applyZoomDelta(delta: number): void {
-    if (delta === 0) return;
-    this.targetZoom = Math.max(
-      this.minZoom,
-      Math.min(this.maxZoom, this.targetZoom + delta * 0.14),
-    );
-  }
-
-  resize(width: number, height: number): void {
-    if (width <= 0 || height <= 0) return;
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-  }
-
   update(dt: number, targetPosition: THREE.Vector3): void {
-    const smoothZoom = 1 - Math.exp(-10 * dt);
+    const smoothZoom = 1 - Math.exp(-9 * dt);
     this.currentZoom += (this.targetZoom - this.currentZoom) * smoothZoom;
     this.currentScaleFactor += (this.targetScaleFactor - this.currentScaleFactor) * smoothZoom;
 
-    const totalScale = this.currentZoom * this.currentScaleFactor;
+    const rotAlpha = 1 - Math.exp(-26 * dt);
+    this.currentYaw += (this.targetYaw - this.currentYaw) * rotAlpha;
+    this.currentPitch += (this.targetPitch - this.currentPitch) * rotAlpha;
+
+    const effectiveDistance = this.baseDistance * this.currentZoom * this.currentScaleFactor;
+    const lookHeight = 1.6 * this.currentScaleFactor;
 
     this.desiredLookTarget.set(
       targetPosition.x,
-      targetPosition.y + this.lookAtHeightOffset,
+      targetPosition.y + lookHeight,
       targetPosition.z,
     );
 
-    this.desiredPosition.set(
-      targetPosition.x + this.baseOffset.x * totalScale,
-      targetPosition.y + this.baseOffset.y * totalScale,
-      targetPosition.z + this.baseOffset.z * totalScale,
-    );
+    const cosPitch = Math.cos(this.currentPitch);
+    const sinPitch = Math.sin(this.currentPitch);
+    const horizDist = effectiveDistance * cosPitch;
+    const vertDist = effectiveDistance * sinPitch;
+
+    // Place camera directly behind the horizontal look vector (sin(yaw), cos(yaw))
+    const camX = targetPosition.x - Math.sin(this.currentYaw) * horizDist;
+    const camZ = targetPosition.z - Math.cos(this.currentYaw) * horizDist;
+    const rawCamY = this.desiredLookTarget.y + vertDist;
+
+    // Terrain anti-clipping at desired position
+    const desiredGroundY = Math.max(getHeight(camX, camZ), WATER_LEVEL);
+    const safeCamY = Math.max(rawCamY, desiredGroundY + 1.2);
+    this.desiredPosition.set(camX, safeCamY, camZ);
 
     if (!this.initialized) {
       this.camera.position.copy(this.desiredPosition);
@@ -123,6 +185,16 @@ export class CameraRig {
 
     const followAlpha = 1 - Math.exp(-this.followSmoothness * dt);
     this.camera.position.lerp(this.desiredPosition, followAlpha);
+
+    // Enforce terrain anti-clipping on the interpolated camera position too
+    const actualGroundY = Math.max(
+      getHeight(this.camera.position.x, this.camera.position.z),
+      WATER_LEVEL,
+    );
+    if (this.camera.position.y < actualGroundY + 1.2) {
+      this.camera.position.y = actualGroundY + 1.2;
+    }
+
     this.currentLookTarget.lerp(this.desiredLookTarget, followAlpha);
     this.camera.lookAt(this.currentLookTarget);
   }

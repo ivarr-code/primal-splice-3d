@@ -144,7 +144,7 @@ export class MutationSystem {
 
     const count = dnaList.length;
     const visualScale = 1.0 + count * 0.07; // 1.0 -> 1.35 at 5 DNA
-    const cameraScale = 1.0 + count * 0.085; // Smooth auto zoom-out
+    const cameraScale = 1.0 + count * 0.095; // 8.0 -> ~11.8 units at 5 DNA
 
     return {
       stats: {

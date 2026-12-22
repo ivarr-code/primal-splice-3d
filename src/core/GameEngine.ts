@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { AssetFactory } from './AssetFactory';
 import { EventBus } from './EventBus';
-import { InputManager, type MoveVector } from './InputManager';
+import { InputManager, type CameraLookDelta, type MoveVector } from './InputManager';
 import { CollisionRegistry } from '../world/CollisionRegistry';
 import { WorldGenerator } from '../world/WorldGenerator';
 import { EntityManager } from '../entities/EntityManager';
@@ -59,6 +59,7 @@ export class GameEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly sunOffset = new THREE.Vector3(28, 46, 22);
   private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
+  private readonly cameraLookBuffer: CameraLookDelta = { yaw: 0, pitch: 0 };
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
@@ -82,10 +83,10 @@ export class GameEngine {
   private readonly tickBound: (timestamp: number) => void;
 
   constructor(targets: EngineMountTargets) {
-    // Sky & soft atmospheric horizon fog
-    const skyColor = 0x87cce8;
+    // Horizon-matched bright sky & exponential atmospheric fog for behind-the-back TPS vista
+    const skyColor = 0x96d5ee;
     this.scene.background = new THREE.Color(skyColor);
-    this.scene.fog = new THREE.Fog(skyColor, 100, 295);
+    this.scene.fog = new THREE.FogExp2(skyColor, 0.0042);
 
     // Optimized renderer with DPR capped at 1.75
     this.renderer = new THREE.WebGLRenderer({
@@ -138,10 +139,14 @@ export class GameEngine {
     this.animalAI = new AnimalAISystem(this.entities, this.collisions);
     this.combat = new CombatSystem(this.player, this.entities, this.events);
 
-    // Camera & Input
+    // Behind-the-back TPS Camera & Input
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     this.cameraRig = new CameraRig(aspect, {
-      baseOffset: new THREE.Vector3(0, 16, 14),
+      baseDistance: 8.0,
+      defaultPitchDeg: 18,
+      minPitchDeg: 5,
+      maxPitchDeg: 55,
+      fov: 54,
     });
 
     this.input = new InputManager(targets.canvas);
@@ -325,6 +330,7 @@ export class GameEngine {
     this.leaderboardPanel.hideLeaderboard();
 
     this.combat.respawnPlayer();
+    this.cameraRig.resetAngles(Math.PI, 18);
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
@@ -500,10 +506,20 @@ export class GameEngine {
     const simDt = dt * this.timeScale;
     this.elapsedSeconds += simDt;
 
-    // Input zoom remains responsive during active gameplay outside Purge Modal
-    const zoomDelta = this.input.consumeZoomDelta();
-    if (zoomDelta !== 0 && this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
-      this.cameraRig.applyZoomDelta(zoomDelta);
+    // Apply mouse / touch camera look & scroll zoom during active gameplay outside Purge Modal
+    if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+      this.input.consumeCameraDelta(this.cameraLookBuffer);
+      if (this.cameraLookBuffer.yaw !== 0 || this.cameraLookBuffer.pitch !== 0) {
+        this.cameraRig.rotate(this.cameraLookBuffer.yaw, this.cameraLookBuffer.pitch);
+      }
+
+      const zoomDelta = this.input.consumeZoomDelta();
+      if (zoomDelta !== 0) {
+        this.cameraRig.applyZoomDelta(zoomDelta);
+      }
+    } else {
+      this.input.consumeCameraDelta(this.cameraLookBuffer);
+      this.input.consumeZoomDelta();
     }
 
     if (this.mode === 'playing' && !this.player.isDead) {
@@ -516,20 +532,22 @@ export class GameEngine {
       }
     }
 
+    const cameraYaw = this.cameraRig.getYaw();
+
     // Brief melee hitstop (~45ms) freezes combat simulation for crisp impact feel
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     } else {
       this.input.getMoveVector(this.moveBuffer);
       if (this.mode === 'playing') {
-        this.combat.update(simDt, this.input, this.cameraRig.camera);
+        this.combat.update(simDt, this.input, cameraYaw);
         const hitstop = this.combat.consumeHitstop();
         if (hitstop > 0) {
           this.hitstopTimer = hitstop;
         }
       }
 
-      this.player.update(simDt, this.moveBuffer);
+      this.player.update(simDt, this.moveBuffer, cameraYaw);
       this.animalAI.update(simDt, this.player, (animal) =>
         this.combat.handleAnimalAttackPlayer(animal),
       );

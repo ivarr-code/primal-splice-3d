@@ -79,11 +79,13 @@ body,
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
-/* Left Status Stack: HP + DNA Slots + Power/XP + Synergies */
+/* Left Status Stack: HP + DNA Slots + Power/XP + Zone Badge + Synergies */
 .hud-left-col {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
+  min-width: 0;
 }
 
 .hud-status {
@@ -238,16 +240,22 @@ body,
   line-height: 1.35;
 }
 
-/* Center Biome Pill */
+/* Zone / Biome Badge (stacked cleanly under Status Card) */
 .hud-biome {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
+  gap: 7px;
+  padding: 5px 12px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.01em;
+  max-width: 100%;
+}
+
+.biome-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -659,6 +667,7 @@ body,
   gap: 10px;
   pointer-events: auto;
   touch-action: none;
+  z-index: 6;
 }
 
 .touch-actions.is-visible {
@@ -1103,12 +1112,28 @@ body,
   box-shadow: 0 0 18px rgba(94, 234, 212, 0.55);
 }
 
-/* Mobile Virtual Joystick */
+/* Mobile Virtual Joystick & Multi-Touch Camera Pad */
 #touch-root {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 20;
+  z-index: 8;
+}
+
+.camera-touch-pad {
+  position: fixed;
+  top: 56px;
+  right: 0;
+  bottom: 0;
+  left: 34%;
+  display: none;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 1;
+}
+
+.camera-touch-pad.is-visible {
+  display: block;
 }
 
 .joystick-zone {
@@ -1122,6 +1147,7 @@ body,
   justify-content: center;
   pointer-events: auto;
   touch-action: none;
+  z-index: 5;
 }
 
 .joystick-zone.is-visible {
@@ -1641,32 +1667,83 @@ body,
   margin-top: 0;
 }
 
-/* Responsive tweaks for mobile portrait & landscape */
-@media (max-width: 720px) {
+/* Responsive tweaks for mobile portrait (e.g. 390x844) & landscape */
+@media (max-width: 768px) {
+  .hud-gameplay-layer {
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+
   .hud-top {
     align-items: flex-start;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .hud-left-col {
+    max-width: calc(100vw - 146px);
+    gap: 5px;
   }
 
   .hud-status {
-    min-width: 176px;
+    min-width: 174px;
+    width: 100%;
+    max-width: 222px;
     padding: 7px 9px;
     gap: 6px;
   }
 
+  .hud-value {
+    min-width: 30px;
+    font-size: 10.5px;
+  }
+
+  .dna-slots {
+    gap: 3px;
+  }
+
   .dna-slot {
-    width: 24px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
+  }
+
+  .hud-toast {
+    top: max(142px, calc(env(safe-area-inset-top) + 132px));
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+    text-align: center;
+    font-size: 11px;
+    padding: 6px 12px;
   }
 
   .hud-biome {
-    position: fixed;
-    left: 50%;
-    top: max(10px, env(safe-area-inset-top));
-    transform: translateX(-50%);
     padding: 4px 10px;
-    font-size: 10px;
-    z-index: 12;
+    font-size: 10.5px;
+    gap: 6px;
+  }
+
+  .biome-zone {
+    font-size: 9px;
+  }
+
+  .hud-right-col {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .hud-util-bar {
+    gap: 4px;
+  }
+
+  .hud-timer {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+
+  .hud-icon-btn {
+    width: 29px;
+    height: 29px;
+    padding: 5px;
   }
 
   .hud-fps {
@@ -1674,8 +1751,8 @@ body,
   }
 
   .hud-minimap-wrap {
-    width: 88px;
-    height: 88px;
+    width: 86px;
+    height: 86px;
   }
 
   .hud-hint,

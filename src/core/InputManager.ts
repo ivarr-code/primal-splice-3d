@@ -3,10 +3,13 @@ export interface MoveVector {
   z: number;
 }
 
+export interface CameraLookDelta {
+  yaw: number;
+  pitch: number;
+}
+
 export interface AttackRequest {
-  usePointerAim: boolean;
-  ndcX: number;
-  ndcY: number;
+  fromPointer: boolean;
 }
 
 const TRACKED_CODES = new Set([
@@ -37,55 +40,128 @@ const SKILL_KEY_MAP: Readonly<Record<string, number>> = {
   KeyR: 2,
 };
 
+const MOUSE_SENSITIVITY = 0.0028;
+const TOUCH_LOOK_SENSITIVITY = 0.0055;
+const MAX_DELTA_CLAMP = 110;
+
+/**
+ * Unified desktop & mobile input manager:
+ * - Keyboard WASD/Arrows movement (normalized), Space/Click melee, F absorb, 1-3/QER skills
+ * - Desktop Pointer Lock on canvas click + Right-Click drag camera look fallback + mouse wheel zoom
+ * - Mobile Virtual Joystick vector + multi-touch right-screen camera look delta
+ * - Automatically exits Pointer Lock whenever inputLocked becomes true (modals/menus/gameover)
+ */
 export class InputManager {
   private readonly pressedKeys = new Set<string>();
   private readonly touchVector: MoveVector = { x: 0, z: 0 };
   private zoomDelta = 0;
+  private cameraYawDelta = 0;
+  private cameraPitchDelta = 0;
   private pendingAttack: AttackRequest | null = null;
   private pendingInteract = false;
   private pendingSkillIndex: number | null = null;
   private inputLocked = false;
 
+  private pointerLocked = false;
+  private rightMouseDown = false;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onWheelBound: (e: WheelEvent) => void;
   private readonly onPointerDownBound: (e: PointerEvent) => void;
+  private readonly onPointerUpBound: (e: PointerEvent) => void;
+  private readonly onMouseMoveBound: (e: MouseEvent) => void;
+  private readonly onContextMenuBound: (e: MouseEvent) => void;
+  private readonly onPointerLockChangeBound: () => void;
   private readonly onBlurBound: () => void;
 
-  constructor(private readonly interactionTarget: HTMLElement | Window = window) {
+  constructor(private readonly interactionTarget: HTMLElement) {
     this.onKeyDownBound = this.handleKeyDown.bind(this);
     this.onKeyUpBound = this.handleKeyUp.bind(this);
     this.onWheelBound = this.handleWheel.bind(this);
     this.onPointerDownBound = this.handlePointerDown.bind(this);
+    this.onPointerUpBound = this.handlePointerUp.bind(this);
+    this.onMouseMoveBound = this.handleMouseMove.bind(this);
+    this.onContextMenuBound = this.handleContextMenu.bind(this);
+    this.onPointerLockChangeBound = this.handlePointerLockChange.bind(this);
     this.onBlurBound = this.handleBlur.bind(this);
 
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('mousemove', this.onMouseMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
     window.addEventListener('blur', this.onBlurBound);
-    this.interactionTarget.addEventListener('wheel', this.onWheelBound as EventListener, {
-      passive: false,
-    });
-    this.interactionTarget.addEventListener(
-      'pointerdown',
-      this.onPointerDownBound as EventListener,
-    );
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+
+    this.interactionTarget.addEventListener('wheel', this.onWheelBound, { passive: false });
+    this.interactionTarget.addEventListener('pointerdown', this.onPointerDownBound);
+    this.interactionTarget.addEventListener('contextmenu', this.onContextMenuBound);
+  }
+
+  isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  exitPointerLock(): void {
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore browser rejection if not locked
+      }
+    }
+    this.pointerLocked = false;
+    this.rightMouseDown = false;
   }
 
   setInputLocked(locked: boolean): void {
     this.inputLocked = locked;
     if (locked) {
+      this.exitPointerLock();
       this.pressedKeys.clear();
       this.touchVector.x = 0;
       this.touchVector.z = 0;
+      this.cameraYawDelta = 0;
+      this.cameraPitchDelta = 0;
       this.pendingAttack = null;
       this.pendingInteract = false;
       this.pendingSkillIndex = null;
     }
   }
 
+  setTouchVector(x: number, z: number): void {
+    const len = Math.hypot(x, z);
+    if (len > 1) {
+      this.touchVector.x = x / len;
+      this.touchVector.z = z / len;
+    } else {
+      this.touchVector.x = x;
+      this.touchVector.z = z;
+    }
+  }
+
+  /** Adds right-screen touch drag pixel deltas to camera look accumulator. */
+  addTouchLookDelta(dx: number, dy: number): void {
+    if (this.inputLocked) return;
+    const clampedX = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
+    const clampedY = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
+    this.cameraYawDelta += clampedX * TOUCH_LOOK_SENSITIVITY;
+    this.cameraPitchDelta += clampedY * TOUCH_LOOK_SENSITIVITY;
+  }
+
+  consumeCameraDelta(out: CameraLookDelta = { yaw: 0, pitch: 0 }): CameraLookDelta {
+    out.yaw = this.cameraYawDelta;
+    out.pitch = this.cameraPitchDelta;
+    this.cameraYawDelta = 0;
+    this.cameraPitchDelta = 0;
+    return out;
+  }
+
   triggerTouchAttack(): void {
     if (this.inputLocked) return;
-    this.pendingAttack = { usePointerAim: false, ndcX: 0, ndcY: 0 };
+    this.pendingAttack = { fromPointer: false };
   }
 
   triggerTouchInteract(): void {
@@ -128,17 +204,10 @@ export class InputManager {
     return idx;
   }
 
-  setTouchVector(x: number, z: number): void {
-    const len = Math.hypot(x, z);
-    if (len > 1) {
-      this.touchVector.x = x / len;
-      this.touchVector.z = z / len;
-    } else {
-      this.touchVector.x = x;
-      this.touchVector.z = z;
-    }
-  }
-
+  /**
+   * Returns local input axes where x = right(+)/left(-) and z = backward(+)/forward(-).
+   * Player/GameEngine transforms this vector relative to the camera's horizontal yaw.
+   */
   getMoveVector(out: MoveVector = { x: 0, z: 0 }): MoveVector {
     if (this.inputLocked) {
       out.x = 0;
@@ -180,15 +249,36 @@ export class InputManager {
   }
 
   dispose(): void {
+    this.exitPointerLock();
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('mousemove', this.onMouseMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
     window.removeEventListener('blur', this.onBlurBound);
-    this.interactionTarget.removeEventListener('wheel', this.onWheelBound as EventListener);
-    this.interactionTarget.removeEventListener(
-      'pointerdown',
-      this.onPointerDownBound as EventListener,
-    );
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+
+    this.interactionTarget.removeEventListener('wheel', this.onWheelBound);
+    this.interactionTarget.removeEventListener('pointerdown', this.onPointerDownBound);
+    this.interactionTarget.removeEventListener('contextmenu', this.onContextMenuBound);
     this.pressedKeys.clear();
+  }
+
+  private requestPointerLockSafely(): void {
+    if (this.pointerLocked || this.inputLocked) return;
+    const req = this.interactionTarget.requestPointerLock;
+    if (typeof req !== 'function') return;
+    try {
+      const result: unknown = req.call(this.interactionTarget);
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Fallback to right-click drag if browser disallows Pointer Lock
+    }
+  }
+
+  private handlePointerLockChange(): void {
+    this.pointerLocked = document.pointerLockElement === this.interactionTarget;
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -200,7 +290,7 @@ export class InputManager {
 
     if (e.code === 'Space') {
       if (!e.repeat) {
-        this.pendingAttack = { usePointerAim: false, ndcX: 0, ndcY: 0 };
+        this.pendingAttack = { fromPointer: false };
       }
       return;
     }
@@ -228,26 +318,59 @@ export class InputManager {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    if (this.inputLocked || e.pointerType !== 'mouse') return;
+
+    if (e.button === 0) {
+      // Lock pointer on canvas click for seamless behind-the-back TPS mouse look + attack
+      if (!this.pointerLocked) {
+        this.requestPointerLockSafely();
+      }
+      this.pendingAttack = { fromPointer: true };
+    } else if (e.button === 2) {
+      // Fallback: Right-click drag rotates camera even without Pointer Lock
+      this.rightMouseDown = true;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    }
+  }
+
+  private handlePointerUp(e: PointerEvent): void {
+    if (e.button === 2) {
+      this.rightMouseDown = false;
+    }
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
     if (this.inputLocked) return;
-    // Only desktop left mouse click on canvas aims & triggers attack
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
 
-    const width = Math.max(1, window.innerWidth);
-    const height = Math.max(1, window.innerHeight);
-    const ndcX = (e.clientX / width) * 2 - 1;
-    const ndcY = -(e.clientY / height) * 2 + 1;
+    if (this.pointerLocked) {
+      const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementX));
+      const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementY));
+      this.cameraYawDelta += mx * MOUSE_SENSITIVITY;
+      this.cameraPitchDelta += my * MOUSE_SENSITIVITY;
+      return;
+    }
 
-    this.pendingAttack = {
-      usePointerAim: true,
-      ndcX,
-      ndcY,
-    };
+    if (this.rightMouseDown) {
+      const dx = e.clientX - this.lastMouseX;
+      const dy = e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+
+      const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
+      const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
+      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * 1.25;
+      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * 1.25;
+    }
+  }
+
+  private handleContextMenu(e: MouseEvent): void {
+    e.preventDefault();
   }
 
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
-    // Normalize across pixel/line/page wheel modes
-    const normalized = Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120) / 120;
+    const normalized = (Math.sign(e.deltaY) * Math.min(Math.abs(e.deltaY), 120)) / 120;
     this.zoomDelta += normalized;
   }
 
@@ -255,5 +378,6 @@ export class InputManager {
     this.pressedKeys.clear();
     this.touchVector.x = 0;
     this.touchVector.z = 0;
+    this.rightMouseDown = false;
   }
 }

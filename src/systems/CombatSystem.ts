@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import { TIER_COLORS, type AnimalData, type AnimalId } from '../data/animals';
 import type { DamageKind, EventBus, SkillSlotHudState } from '../core/EventBus';
 import type { InputManager } from '../core/InputManager';
@@ -7,8 +6,10 @@ import type { DnaOrb } from '../entities/DnaOrb';
 import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
 
-const MELEE_RANGE = 3.15;
-const MELEE_HALF_ARC_COS = Math.cos((130 * Math.PI) / 360);
+const MELEE_RANGE = 3.25;
+const MELEE_HALF_ARC_COS = Math.cos((135 * Math.PI) / 360);
+const AIM_ASSIST_RANGE = 6.2;
+const AIM_ASSIST_CONE_COS = Math.cos((40 * Math.PI) / 180);
 const ORB_INTERACT_RADIUS = 3.1;
 const HITSTOP_DURATION = 0.045;
 const CRIT_MULTIPLIER = 1.6;
@@ -21,16 +22,11 @@ interface ActiveChargeAttack {
 }
 
 /**
- * Handles player melee attacks (with dynamic Crit & Armor), all 7 species Active Skills
- * across up to 3 prioritized skill slots, Bleed & Poison DoT ticks, hitstop, knockback,
- * VFX, player respawn, and DNA Orb proximity absorption.
+ * Handles behind-the-back TPS melee attacks with soft frontal aim-assist,
+ * all 7 species Active Skills across up to 3 prioritized skill slots, Bleed & Poison DoT ticks,
+ * hitstop, knockback, VFX, player respawn, and DNA Orb proximity absorption.
  */
 export class CombatSystem {
-  private readonly raycaster = new THREE.Raycaster();
-  private readonly aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  private readonly rayHit = new THREE.Vector3();
-  private readonly pointerNdc = new THREE.Vector2();
-
   private activePromptOrb: DnaOrb | null = null;
   private hitstopRequested = 0;
 
@@ -64,7 +60,7 @@ export class CombatSystem {
     return t;
   }
 
-  update(dt: number, input: InputManager, camera: THREE.Camera): void {
+  update(dt: number, input: InputManager, cameraYaw: number): void {
     // 1. Tick skill cooldowns
     let anyCdTicking = false;
     for (const [id, remaining] of this.skillCooldowns) {
@@ -96,23 +92,17 @@ export class CombatSystem {
     // 3. Process Bleed & Poison DoTs on all living animals
     this.updateAnimalDots(dt);
 
-    // 4. Handle basic melee attack input
+    // 4. Handle basic melee attack input (camera-forward with soft frontal aim-assist)
     const attackReq = input.consumeAttackRequest();
     if (attackReq && !this.player.isDead) {
-      let aimYaw = this.player.facingYaw;
-      if (attackReq.usePointerAim) {
-        const computed = this.computeAimYawFromPointer(attackReq.ndcX, attackReq.ndcY, camera);
-        if (computed !== null) {
-          aimYaw = computed;
-        }
-      }
+      const aimYaw = this.computeSoftAimYaw(cameraYaw, AIM_ASSIST_RANGE);
       this.tryPlayerMeleeAttack(aimYaw);
     }
 
     // 5. Handle active skill slot triggers (1/2/3 or Q/E/R or mobile buttons)
     const skillSlotIndex = input.consumeSkillRequest();
     if (skillSlotIndex !== null && !this.player.isDead) {
-      this.tryActivateSkillSlot(skillSlotIndex);
+      this.tryActivateSkillSlot(skillSlotIndex, cameraYaw);
     }
 
     // 6. Track nearest DNA Orb for prompt & absorption
@@ -215,7 +205,7 @@ export class CombatSystem {
     }
   }
 
-  private tryActivateSkillSlot(slotIndex: number): void {
+  private tryActivateSkillSlot(slotIndex: number, cameraYaw: number): void {
     if (this.player.isLeaping) return;
     const animal = this.skillSlots[slotIndex];
     if (!animal) return;
@@ -223,9 +213,14 @@ export class CombatSystem {
     const currentCd = this.skillCooldowns.get(animal.id) ?? 0;
     if (currentCd > 0) return;
 
-    const yaw = this.player.facingYaw;
-    const dirX = Math.sin(yaw);
-    const dirZ = Math.cos(yaw);
+    // Directional combat skills use camera-forward with soft frontal aim-assist
+    const aimYaw =
+      animal.id === 'rabbit'
+        ? cameraYaw
+        : this.computeSoftAimYaw(cameraYaw, animal.id === 'eagle' ? 9.5 : 7.0);
+    const dirX = Math.sin(aimYaw);
+    const dirZ = Math.cos(aimYaw);
+    const yaw = aimYaw;
 
     this.skillCooldowns.set(animal.id, animal.skill.cooldown);
     this.emitSkillHudState();
@@ -614,22 +609,42 @@ export class CombatSystem {
     this.events.emit('skill:cooldowns', { slots });
   }
 
-  private computeAimYawFromPointer(
-    ndcX: number,
-    ndcY: number,
-    camera: THREE.Camera,
-  ): number | null {
-    this.pointerNdc.set(ndcX, ndcY);
-    this.raycaster.setFromCamera(this.pointerNdc, camera);
+  /**
+   * Soft frontal aim-assist for behind-the-back TPS melee & directional skills:
+   * picks the nearest animal inside a frontal cone around cameraYaw so strikes stay accurate.
+   */
+  private computeSoftAimYaw(baseYaw: number, maxRange: number): number {
+    const fwdX = Math.sin(baseYaw);
+    const fwdZ = Math.cos(baseYaw);
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
 
-    this.aimPlane.constant = -this.player.position.y;
-    const hit = this.raycaster.ray.intersectPlane(this.aimPlane, this.rayHit);
-    if (!hit) return null;
+    const animals = this.entities.getAnimals();
+    let bestScore = Infinity;
+    let bestYaw: number | null = null;
 
-    const dx = this.rayHit.x - this.player.position.x;
-    const dz = this.rayHit.z - this.player.position.z;
-    if (dx * dx + dz * dz < 0.04) return null;
+    for (let i = 0; i < animals.length; i++) {
+      const animal = animals[i];
+      if (!animal.alive) continue;
 
-    return Math.atan2(dx, dz);
+      const dx = animal.position.x - px;
+      const dz = animal.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.05 || dist > maxRange + animal.data.collisionRadius) continue;
+
+      const nx = dx / dist;
+      const nz = dz / dist;
+      const dot = nx * fwdX + nz * fwdZ;
+      if (dot < AIM_ASSIST_CONE_COS) continue;
+
+      // Favor closer & more centered targets
+      const score = dist * (1.35 - dot * 0.5);
+      if (score < bestScore) {
+        bestScore = score;
+        bestYaw = Math.atan2(dx, dz);
+      }
+    }
+
+    return bestYaw ?? baseYaw;
   }
 }

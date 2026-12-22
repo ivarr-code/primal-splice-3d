@@ -44,7 +44,7 @@ export class Player {
   private readonly resolvedPos: Position2D = { x: 0, z: 0 };
   private readonly knockbackVel = new THREE.Vector2();
   private readonly dashVel = new THREE.Vector2();
-  private _facingYaw = 0;
+  private _facingYaw = Math.PI;
   private walkCycle = 0;
   private idleCycle = 0;
   private currentSpeedRatio = 0;
@@ -322,7 +322,9 @@ export class Player {
 
     const startY = getHeight(0, 0);
     this.position.set(0, startY, 0);
+    this._facingYaw = Math.PI;
     this.mesh.position.copy(this.position);
+    this.mesh.rotation.y = this._facingYaw;
     this.rig.bodyPivot.rotation.set(0, 0, 0);
 
     this.checkBiomeChange();
@@ -337,7 +339,7 @@ export class Player {
     this.events.emit('player:respawned', {});
   }
 
-  update(dt: number, input: MoveVector): void {
+  update(dt: number, input: MoveVector, cameraYaw = Math.PI): void {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.attackCooldownTimer > 0) this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - dt);
     if (this.attackAnimTimer > 0) this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
@@ -405,7 +407,21 @@ export class Player {
       return;
     }
 
-    const inputMag = Math.hypot(input.x, input.z);
+    // Transform local WASD / joystick input relative to camera horizontal look yaw
+    const forwardInput = -input.z;
+    const rightInput = input.x;
+    const camFwdX = Math.sin(cameraYaw);
+    const camFwdZ = Math.cos(cameraYaw);
+    const camRightX = -Math.cos(cameraYaw);
+    const camRightZ = Math.sin(cameraYaw);
+
+    let worldMoveX = camFwdX * forwardInput + camRightX * rightInput;
+    let worldMoveZ = camFwdZ * forwardInput + camRightZ * rightInput;
+    const inputMag = Math.hypot(worldMoveX, worldMoveZ);
+    if (inputMag > 1) {
+      worldMoveX /= inputMag;
+      worldMoveZ /= inputMag;
+    }
     const clampedMag = Math.min(1, inputMag);
     const isDashing = this.dashTimer > 0;
     const hasKnockback = this.knockbackVel.lengthSq() > 0.01;
@@ -419,9 +435,9 @@ export class Player {
     if (clampedMag > 0.01 || isDashing || hasKnockback) {
       const moveScale = this.attackAnimTimer > 0.12 ? 0.65 : 1.0;
       const vx =
-        (isDashing ? this.dashVel.x : input.x * this.moveSpeed * moveScale) + this.knockbackVel.x;
+        (isDashing ? this.dashVel.x : worldMoveX * this.moveSpeed * moveScale) + this.knockbackVel.x;
       const vz =
-        (isDashing ? this.dashVel.y : input.z * this.moveSpeed * moveScale) + this.knockbackVel.y;
+        (isDashing ? this.dashVel.y : worldMoveZ * this.moveSpeed * moveScale) + this.knockbackVel.y;
 
       const targetX = this.position.x + vx * dt;
       const targetZ = this.position.z + vz * dt;
@@ -442,7 +458,7 @@ export class Player {
       }
 
       if (!isDashing && clampedMag > 0.01 && this.attackAnimTimer <= 0.04) {
-        const targetYaw = Math.atan2(input.x, input.z);
+        const targetYaw = Math.atan2(worldMoveX, worldMoveZ);
         const turnAlpha = 1 - Math.exp(-13 * dt);
         this._facingYaw = lerpAngle(this._facingYaw, targetYaw, turnAlpha);
       }

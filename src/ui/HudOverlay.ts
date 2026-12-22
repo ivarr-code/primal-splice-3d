@@ -171,12 +171,7 @@ export class HudOverlay {
     xpRow.append(this.xpValueEl, this.powerValueEl);
     statusPanel.append(hpRow, dnaRow, xpRow);
 
-    this.synergyWrapEl = document.createElement('div');
-    this.synergyWrapEl.className = 'hud-synergies';
-
-    leftCol.append(statusPanel, this.synergyWrapEl);
-
-    // Center: Biome badge
+    // Biome badge stacked directly under Status Card in left flex column (zero mobile overlap)
     const biomeBadge = document.createElement('div');
     biomeBadge.className = 'hud-panel hud-biome';
 
@@ -187,7 +182,13 @@ export class HudOverlay {
     this.biomeZoneEl.className = 'biome-zone';
 
     this.biomeNameEl = document.createElement('span');
+    this.biomeNameEl.className = 'biome-name';
     biomeBadge.append(this.biomeDotEl, this.biomeZoneEl, this.biomeNameEl);
+
+    this.synergyWrapEl = document.createElement('div');
+    this.synergyWrapEl.className = 'hud-synergies';
+
+    leftCol.append(statusPanel, biomeBadge, this.synergyWrapEl);
 
     // Right column: Utility buttons + Circular Mini-Map + Auto-save indicator
     const rightCol = document.createElement('div');
@@ -232,7 +233,7 @@ export class HudOverlay {
     this.savedPillEl.textContent = '✓ Tersimpan';
 
     rightCol.append(utilBar, minimapWrap, this.savedPillEl);
-    topBar.append(leftCol, biomeBadge, rightCol);
+    topBar.append(leftCol, rightCol);
 
     // Toast notification
     this.toastEl = document.createElement('div');
@@ -289,7 +290,8 @@ export class HudOverlay {
 
     const hint = document.createElement('div');
     hint.className = 'hud-panel hud-hint';
-    hint.textContent = 'WASD: Gerak  •  Klik/Spasi: Serang  •  1-3/QER: Skill  •  F: Serap  •  P: Jeda';
+    hint.textContent =
+      'WASD: Gerak  •  Mouse: Kamera (Klik/Kanan)  •  Klik/Spasi: Serang  •  1-3/QER: Skill  •  F: Serap';
     bottomBar.append(this.skillBarEl, hint);
 
     this.gameplayLayerEl.append(

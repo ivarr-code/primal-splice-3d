@@ -271,8 +271,8 @@ export class WorldGenerator {
     const group = new THREE.Group();
     group.name = 'ocean_group';
 
-    // Animated water surface plane (radial rings give dense detail near the island and wide horizon)
-    const waterGeom = new THREE.RingGeometry(116, 480, 72, 22);
+    // Animated water surface plane extending smoothly past the distant horizon fog
+    const waterGeom = new THREE.RingGeometry(116, 760, 72, 24);
     waterGeom.rotateX(-Math.PI / 2);
 
     const posAttr = waterGeom.getAttribute('position') as THREE.BufferAttribute;
@@ -290,10 +290,10 @@ export class WorldGenerator {
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0x2299bf,
       flatShading: true,
-      roughness: 0.24,
+      roughness: 0.26,
       metalness: 0.14,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.88,
     });
 
     const waterMesh = new THREE.Mesh(waterGeom, waterMat);
@@ -307,8 +307,8 @@ export class WorldGenerator {
       baseZ,
     };
 
-    // Deep seabed plane so water has lush depth out to the fog horizon
-    const seabedGeom = new THREE.CircleGeometry(480, 48);
+    // Deep seabed plane stretching past fog cutoff so horizon never shows a seam
+    const seabedGeom = new THREE.CircleGeometry(760, 48);
     seabedGeom.rotateX(-Math.PI / 2);
     const seabedMat = new THREE.MeshBasicMaterial({ color: 0x114f6e });
     const seabedMesh = new THREE.Mesh(seabedGeom, seabedMat);
