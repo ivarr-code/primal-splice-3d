@@ -140,6 +140,13 @@ export class Animal {
     this.lungeVisualTimer = 0.22;
   }
 
+  /** Toggles nighttime emissive eyes for predators & Bosses so they gleam in the dark. */
+  setNightMode(isNight: boolean): void {
+    if (this.rig.nightEyes) {
+      this.rig.nightEyes.visible = isNight;
+    }
+  }
+
   /** Applies or refreshes a Bleed or Poison DoT ticking every 0.5 seconds. */
   applyDot(kind: DotKind, damagePerTick: number, duration: number): void {
     if (!this.alive) return;
@@ -317,6 +324,9 @@ export class Animal {
   dispose(): void {
     this.rig.material.dispose();
     this.hpFillMat.dispose();
+    if (this.rig.nightEyes) {
+      (this.rig.nightEyes.material as THREE.Material).dispose();
+    }
   }
 
   private updateHpBarVisual(): void {

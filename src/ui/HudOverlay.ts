@@ -8,6 +8,7 @@ import {
 import { BIOMES, PLAYABLE_RADIUS, type BiomeConfig } from '../data/biomes';
 import type {
   DamageKind,
+  DayPhase,
   EventBus,
   SkillSlotHudState,
   WorldPoint,
@@ -25,6 +26,14 @@ const BIOMASS_SVG = `<svg class="hud-icon hud-icon--xp" viewBox="0 0 24 24" fill
 const SOUND_ON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
 const SOUND_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
 const TROPHY_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+const GEAR_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`;
+
+const PHASE_DISPLAY: Readonly<Record<DayPhase, { icon: string; label: string }>> = {
+  day: { icon: '☀', label: 'Siang' },
+  dusk: { icon: '🌇', label: 'Senja' },
+  night: { icon: '🌙', label: 'Malam' },
+  dawn: { icon: '🌅', label: 'Fajar' },
+};
 
 interface FloatingDamageEntry {
   el: HTMLElement;
@@ -62,9 +71,11 @@ export class HudOverlay {
   private readonly biomeDotEl: HTMLElement;
   private readonly biomeZoneEl: HTMLElement;
   private readonly biomeNameEl: HTMLElement;
+  private readonly timePillEl: HTMLElement;
 
   private readonly timerEl: HTMLElement;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly settingsBtnEl: HTMLButtonElement;
   private readonly pauseBtnEl: HTMLButtonElement;
   private readonly fpsEl: HTMLElement;
   private readonly savedPillEl: HTMLElement;
@@ -90,6 +101,7 @@ export class HudOverlay {
   private toastTimeoutId: number | null = null;
   private savedTimeoutId: number | null = null;
   private toggleMuteHandler: (() => void) | null = null;
+  private openSettingsHandler: (() => void) | null = null;
   private openLeaderboardHandler: (() => void) | null = null;
 
   private fpsAccumTime = 0;
@@ -98,6 +110,7 @@ export class HudOverlay {
   private lastTimerSeconds = -1;
 
   private readonly onMuteClickBound: () => void;
+  private readonly onSettingsClickBound: () => void;
   private readonly onPauseClickBound: () => void;
 
   constructor(
@@ -175,7 +188,10 @@ export class HudOverlay {
     xpRow.append(this.xpValueEl, this.powerValueEl);
     statusPanel.append(hpRow, dnaRow, xpRow);
 
-    // Biome badge stacked directly under Status Card in left flex column (zero mobile overlap)
+    // Zone + Mini Time Indicator row stacked directly under Status Card (zero mobile overlap)
+    const zoneTimeRow = document.createElement('div');
+    zoneTimeRow.className = 'hud-zone-row';
+
     const biomeBadge = document.createElement('div');
     biomeBadge.className = 'hud-panel hud-biome';
 
@@ -189,10 +205,15 @@ export class HudOverlay {
     this.biomeNameEl.className = 'biome-name';
     biomeBadge.append(this.biomeDotEl, this.biomeZoneEl, this.biomeNameEl);
 
+    this.timePillEl = document.createElement('div');
+    this.timePillEl.className = 'hud-panel hud-time-pill is-day';
+
+    zoneTimeRow.append(biomeBadge, this.timePillEl);
+
     this.synergyWrapEl = document.createElement('div');
     this.synergyWrapEl.className = 'hud-synergies';
 
-    leftCol.append(statusPanel, biomeBadge, this.synergyWrapEl);
+    leftCol.append(statusPanel, zoneTimeRow, this.synergyWrapEl);
 
     // Right column: Utility buttons + Circular Mini-Map + Auto-save indicator
     const rightCol = document.createElement('div');
@@ -210,6 +231,12 @@ export class HudOverlay {
     this.muteBtnEl.className = 'hud-panel hud-icon-btn';
     this.muteBtnEl.title = 'Mute / Unmute Audio';
 
+    this.settingsBtnEl = document.createElement('button');
+    this.settingsBtnEl.type = 'button';
+    this.settingsBtnEl.className = 'hud-panel hud-icon-btn';
+    this.settingsBtnEl.title = 'Pengaturan Kontrol & Grafis';
+    this.settingsBtnEl.innerHTML = GEAR_SVG;
+
     this.pauseBtnEl = document.createElement('button');
     this.pauseBtnEl.type = 'button';
     this.pauseBtnEl.className = 'hud-panel hud-icon-btn';
@@ -220,7 +247,7 @@ export class HudOverlay {
     this.fpsEl.className = 'hud-panel hud-fps';
     this.fpsEl.textContent = '-- FPS';
 
-    utilBar.append(this.timerEl, this.muteBtnEl, this.pauseBtnEl, this.fpsEl);
+    utilBar.append(this.timerEl, this.muteBtnEl, this.settingsBtnEl, this.pauseBtnEl, this.fpsEl);
 
     const minimapWrap = document.createElement('div');
     minimapWrap.className = 'hud-panel hud-minimap-wrap';
@@ -336,11 +363,14 @@ export class HudOverlay {
     this.rootEl.appendChild(this.gameplayLayerEl);
 
     this.onMuteClickBound = () => this.toggleMuteHandler?.();
+    this.onSettingsClickBound = () => this.openSettingsHandler?.();
     this.onPauseClickBound = () => this.openLeaderboardHandler?.();
     this.muteBtnEl.addEventListener('click', this.onMuteClickBound);
+    this.settingsBtnEl.addEventListener('click', this.onSettingsClickBound);
     this.pauseBtnEl.addEventListener('click', this.onPauseClickBound);
 
     this.setBiome(initialBiome);
+    this.setDayPhase('day');
     this.setHealth(100, 100);
     this.setXp(0);
     this.setDnaSlots([null, null, null, null, null]);
@@ -348,6 +378,7 @@ export class HudOverlay {
 
     this.unsubscribers.push(
       events.on('biome:changed', ({ biome }) => this.setBiome(biome)),
+      events.on('time:phaseChanged', ({ phase }) => this.setDayPhase(phase)),
       events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
       events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
       events.on('player:dnaChanged', ({ slots, apexIds }) => this.setDnaSlots(slots, apexIds)),
@@ -370,8 +401,20 @@ export class HudOverlay {
     this.toggleMuteHandler = handler;
   }
 
+  onOpenSettings(handler: () => void): void {
+    this.openSettingsHandler = handler;
+  }
+
   onOpenLeaderboard(handler: () => void): void {
     this.openLeaderboardHandler = handler;
+  }
+
+  setDayPhase(phase: DayPhase): void {
+    const info = PHASE_DISPLAY[phase];
+    this.timePillEl.classList.remove('is-day', 'is-dusk', 'is-night', 'is-dawn');
+    this.timePillEl.classList.add(`is-${phase}`);
+    const nightTag = phase === 'night' ? ' <span class="night-xp-chip">+25% XP</span>' : '';
+    this.timePillEl.innerHTML = `<span class="time-icon">${info.icon}</span><span>${info.label}</span>${nightTag}`;
   }
 
   setGameplayVisible(visible: boolean): void {
@@ -736,6 +779,7 @@ export class HudOverlay {
       this.savedTimeoutId = null;
     }
     this.muteBtnEl.removeEventListener('click', this.onMuteClickBound);
+    this.settingsBtnEl.removeEventListener('click', this.onSettingsClickBound);
     this.pauseBtnEl.removeEventListener('click', this.onPauseClickBound);
     for (const unsub of this.unsubscribers) {
       unsub();

@@ -1,4 +1,5 @@
 import { ANIMAL_BY_ID, hexToCss, TIER_COLORS, type AnimalId } from '../data/animals';
+import type { GameSettings } from '../core/EventBus';
 import {
   formatSurvivalTime,
   type LeaderboardEntry,
@@ -12,6 +13,9 @@ export interface LeaderboardPanelCallbacks {
   onContinue: () => void;
   onOpenLeaderboard: () => void;
   onCloseLeaderboard: () => void;
+  onOpenSettings: () => void;
+  onCloseSettings: () => void;
+  onSettingsChange: (next: GameSettings) => void;
   onPlayAgain: () => void;
   onBackToMenu: () => void;
   onNameChange: (name: string) => void;
@@ -91,12 +95,22 @@ export class LeaderboardPanel {
   private readonly continueMetaEl: HTMLElement;
   private readonly startNewBtnEl: HTMLButtonElement;
   private readonly startRankBtnEl: HTMLButtonElement;
+  private readonly startSettingsBtnEl: HTMLButtonElement;
 
   private readonly rankOverlayEl: HTMLElement;
   private readonly rankTitleEl: HTMLElement;
   private readonly rankSourceBadgeEl: HTMLElement;
   private readonly rankTableBodyEl: HTMLElement;
+  private readonly rankSettingsBtnEl: HTMLButtonElement;
   private readonly rankCloseBtnEl: HTMLButtonElement;
+
+  private readonly settingsOverlayEl: HTMLElement;
+  private readonly sensSliderEl: HTMLInputElement;
+  private readonly sensValueEl: HTMLElement;
+  private readonly shakeToggleBtnEl: HTMLButtonElement;
+  private readonly gfxNormalBtnEl: HTMLButtonElement;
+  private readonly gfxLowBtnEl: HTMLButtonElement;
+  private readonly settingsCloseBtnEl: HTMLButtonElement;
 
   private readonly gameOverOverlayEl: HTMLElement;
   private readonly recordBannerEl: HTMLElement;
@@ -109,6 +123,12 @@ export class LeaderboardPanel {
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private isRankOpen = false;
+  private isSettingsOpen = false;
+  private currentSettings: GameSettings = {
+    cameraSensitivity: 1.0,
+    cameraShake: true,
+    graphicsMode: 'normal',
+  };
 
   constructor(
     container: HTMLElement,
@@ -166,13 +186,23 @@ export class LeaderboardPanel {
     this.startNewBtnEl.textContent = 'Mulai Baru';
     this.startNewBtnEl.addEventListener('click', () => this.callbacks.onStartNew());
 
+    const secondaryRow = document.createElement('div');
+    secondaryRow.className = 'start-secondary-row';
+
     this.startRankBtnEl = document.createElement('button');
     this.startRankBtnEl.type = 'button';
     this.startRankBtnEl.className = 'menu-btn menu-btn--ghost';
     this.startRankBtnEl.textContent = 'Papan Peringkat';
     this.startRankBtnEl.addEventListener('click', () => this.callbacks.onOpenLeaderboard());
 
-    actions.append(this.continueBtnEl, this.startNewBtnEl, this.startRankBtnEl);
+    this.startSettingsBtnEl = document.createElement('button');
+    this.startSettingsBtnEl.type = 'button';
+    this.startSettingsBtnEl.className = 'menu-btn menu-btn--ghost';
+    this.startSettingsBtnEl.textContent = '⚙ Pengaturan';
+    this.startSettingsBtnEl.addEventListener('click', () => this.callbacks.onOpenSettings());
+
+    secondaryRow.append(this.startRankBtnEl, this.startSettingsBtnEl);
+    actions.append(this.continueBtnEl, this.startNewBtnEl, secondaryRow);
     startCard.append(titleWrap, nameGroup, actions);
     this.startOverlayEl.appendChild(startCard);
 
@@ -196,12 +226,23 @@ export class LeaderboardPanel {
     this.rankSourceBadgeEl.className = 'lb-source-badge';
     rankTitleGroup.append(this.rankTitleEl, this.rankSourceBadgeEl);
 
+    const rankBtnGroup = document.createElement('div');
+    rankBtnGroup.className = 'rank-btn-group';
+
+    this.rankSettingsBtnEl = document.createElement('button');
+    this.rankSettingsBtnEl.type = 'button';
+    this.rankSettingsBtnEl.className = 'rank-settings-btn';
+    this.rankSettingsBtnEl.textContent = '⚙ Pengaturan';
+    this.rankSettingsBtnEl.addEventListener('click', () => this.callbacks.onOpenSettings());
+
     this.rankCloseBtnEl = document.createElement('button');
     this.rankCloseBtnEl.type = 'button';
     this.rankCloseBtnEl.className = 'rank-close-btn';
     this.rankCloseBtnEl.textContent = 'Tutup';
     this.rankCloseBtnEl.addEventListener('click', () => this.callbacks.onCloseLeaderboard());
-    rankHead.append(rankTitleGroup, this.rankCloseBtnEl);
+
+    rankBtnGroup.append(this.rankSettingsBtnEl, this.rankCloseBtnEl);
+    rankHead.append(rankTitleGroup, rankBtnGroup);
 
     const rankTableHead = document.createElement('div');
     rankTableHead.className = 'lb-row lb-row--head';
@@ -219,6 +260,111 @@ export class LeaderboardPanel {
 
     rankDialog.append(rankHead, rankTableHead, this.rankTableBodyEl);
     this.rankOverlayEl.appendChild(rankDialog);
+
+    // 2b. Compact Settings Modal (Controls & Graphics)
+    this.settingsOverlayEl = document.createElement('div');
+    this.settingsOverlayEl.className = 'settings-modal-overlay';
+
+    const settingsDialog = document.createElement('div');
+    settingsDialog.className = 'hud-panel settings-modal';
+
+    const settingsHead = document.createElement('div');
+    settingsHead.className = 'rank-header';
+    const settingsTitle = document.createElement('h2');
+    settingsTitle.className = 'rank-title';
+    settingsTitle.textContent = '⚙ Pengaturan';
+
+    this.settingsCloseBtnEl = document.createElement('button');
+    this.settingsCloseBtnEl.type = 'button';
+    this.settingsCloseBtnEl.className = 'rank-close-btn';
+    this.settingsCloseBtnEl.textContent = 'Tutup';
+    this.settingsCloseBtnEl.addEventListener('click', () => this.callbacks.onCloseSettings());
+    settingsHead.append(settingsTitle, this.settingsCloseBtnEl);
+
+    // Setting 1: Camera Sensitivity slider (0.5x - 2.0x)
+    const sensGroup = document.createElement('div');
+    sensGroup.className = 'setting-item';
+    const sensTop = document.createElement('div');
+    sensTop.className = 'setting-row-top';
+    const sensLabel = document.createElement('label');
+    sensLabel.className = 'setting-label';
+    sensLabel.htmlFor = 'camera-sensitivity-slider';
+    sensLabel.textContent = 'Sensitivitas Kamera';
+    this.sensValueEl = document.createElement('span');
+    this.sensValueEl.className = 'setting-value-pill';
+    this.sensValueEl.textContent = '1.0x';
+    sensTop.append(sensLabel, this.sensValueEl);
+
+    this.sensSliderEl = document.createElement('input');
+    this.sensSliderEl.id = 'camera-sensitivity-slider';
+    this.sensSliderEl.type = 'range';
+    this.sensSliderEl.className = 'setting-slider';
+    this.sensSliderEl.min = '0.5';
+    this.sensSliderEl.max = '2.0';
+    this.sensSliderEl.step = '0.1';
+    this.sensSliderEl.value = '1.0';
+    this.sensSliderEl.addEventListener('input', () => {
+      const val = Number(this.sensSliderEl.value);
+      this.currentSettings = { ...this.currentSettings, cameraSensitivity: val };
+      this.sensValueEl.textContent = `${val.toFixed(1)}x`;
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+    sensGroup.append(sensTop, this.sensSliderEl);
+
+    // Setting 2: Camera Shake toggle
+    const shakeGroup = document.createElement('div');
+    shakeGroup.className = 'setting-item setting-item--inline';
+    const shakeLabelWrap = document.createElement('div');
+    shakeLabelWrap.innerHTML =
+      '<div class="setting-label">Getaran Kamera</div><div class="setting-hint">Efek guncangan saat Crit, Skill berat & AoE Boss</div>';
+    this.shakeToggleBtnEl = document.createElement('button');
+    this.shakeToggleBtnEl.type = 'button';
+    this.shakeToggleBtnEl.className = 'setting-toggle-btn is-on';
+    this.shakeToggleBtnEl.textContent = 'Aktif';
+    this.shakeToggleBtnEl.addEventListener('click', () => {
+      this.currentSettings = {
+        ...this.currentSettings,
+        cameraShake: !this.currentSettings.cameraShake,
+      };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+    shakeGroup.append(shakeLabelWrap, this.shakeToggleBtnEl);
+
+    // Setting 3: Graphics Mode (Normal vs Hemat HP)
+    const gfxGroup = document.createElement('div');
+    gfxGroup.className = 'setting-item';
+    const gfxLabelWrap = document.createElement('div');
+    gfxLabelWrap.innerHTML =
+      '<div class="setting-label">Mode Grafis</div><div class="setting-hint">Hemat (HP) menurunkan resolusi, bayangan & partikel malam</div>';
+    const gfxSeg = document.createElement('div');
+    gfxSeg.className = 'setting-segment';
+
+    this.gfxNormalBtnEl = document.createElement('button');
+    this.gfxNormalBtnEl.type = 'button';
+    this.gfxNormalBtnEl.className = 'segment-btn is-active';
+    this.gfxNormalBtnEl.textContent = 'Normal';
+    this.gfxNormalBtnEl.addEventListener('click', () => {
+      this.currentSettings = { ...this.currentSettings, graphicsMode: 'normal' };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+
+    this.gfxLowBtnEl = document.createElement('button');
+    this.gfxLowBtnEl.type = 'button';
+    this.gfxLowBtnEl.className = 'segment-btn';
+    this.gfxLowBtnEl.textContent = 'Hemat (HP)';
+    this.gfxLowBtnEl.addEventListener('click', () => {
+      this.currentSettings = { ...this.currentSettings, graphicsMode: 'low' };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+
+    gfxSeg.append(this.gfxNormalBtnEl, this.gfxLowBtnEl);
+    gfxGroup.append(gfxLabelWrap, gfxSeg);
+
+    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup);
+    this.settingsOverlayEl.appendChild(settingsDialog);
 
     // 3. Upgraded "Tumbang" Game Over Overlay
     this.gameOverOverlayEl = document.createElement('div');
@@ -294,15 +440,51 @@ export class LeaderboardPanel {
     );
     this.gameOverOverlayEl.appendChild(goCard);
 
-    container.append(this.startOverlayEl, this.rankOverlayEl, this.gameOverOverlayEl);
+    container.append(
+      this.startOverlayEl,
+      this.rankOverlayEl,
+      this.settingsOverlayEl,
+      this.gameOverOverlayEl,
+    );
 
     this.onKeyDownBound = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' && this.isRankOpen) {
-        e.preventDefault();
-        this.callbacks.onCloseLeaderboard();
+      if (e.code === 'Escape') {
+        if (this.isSettingsOpen) {
+          e.preventDefault();
+          this.callbacks.onCloseSettings();
+        } else if (this.isRankOpen) {
+          e.preventDefault();
+          this.callbacks.onCloseLeaderboard();
+        }
       }
     };
     window.addEventListener('keydown', this.onKeyDownBound);
+  }
+
+  showSettings(settings: GameSettings, isPausedInGame: boolean): void {
+    this.currentSettings = { ...settings };
+    this.syncSettingsControls();
+    this.settingsCloseBtnEl.textContent = isPausedInGame ? 'Lanjutkan' : 'Tutup';
+    this.isSettingsOpen = true;
+    this.settingsOverlayEl.classList.add('is-visible');
+  }
+
+  hideSettings(): void {
+    this.isSettingsOpen = false;
+    this.settingsOverlayEl.classList.remove('is-visible');
+  }
+
+  private syncSettingsControls(): void {
+    this.sensSliderEl.value = this.currentSettings.cameraSensitivity.toFixed(1);
+    this.sensValueEl.textContent = `${this.currentSettings.cameraSensitivity.toFixed(1)}x`;
+
+    const shakeOn = this.currentSettings.cameraShake;
+    this.shakeToggleBtnEl.classList.toggle('is-on', shakeOn);
+    this.shakeToggleBtnEl.textContent = shakeOn ? 'Aktif' : 'Mati';
+
+    const isLow = this.currentSettings.graphicsMode === 'low';
+    this.gfxNormalBtnEl.classList.toggle('is-active', !isLow);
+    this.gfxLowBtnEl.classList.toggle('is-active', isLow);
   }
 
   showStartScreen(savedRun: SaveSnapshot | null): void {
@@ -425,6 +607,7 @@ export class LeaderboardPanel {
     window.removeEventListener('keydown', this.onKeyDownBound);
     this.startOverlayEl.remove();
     this.rankOverlayEl.remove();
+    this.settingsOverlayEl.remove();
     this.gameOverOverlayEl.remove();
   }
 }

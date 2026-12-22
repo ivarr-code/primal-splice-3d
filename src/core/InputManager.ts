@@ -57,6 +57,7 @@ export class InputManager {
   private zoomDelta = 0;
   private cameraYawDelta = 0;
   private cameraPitchDelta = 0;
+  private sensitivityMultiplier = 1.0;
   private pendingAttack: AttackRequest | null = null;
   private pendingInteract = false;
   private pendingSkillIndex: number | null = null;
@@ -142,13 +143,17 @@ export class InputManager {
     }
   }
 
+  setCameraSensitivity(multiplier: number): void {
+    this.sensitivityMultiplier = Math.max(0.5, Math.min(2.0, multiplier));
+  }
+
   /** Adds right-screen touch drag pixel deltas to camera look accumulator. */
   addTouchLookDelta(dx: number, dy: number): void {
     if (this.inputLocked) return;
     const clampedX = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
     const clampedY = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
-    this.cameraYawDelta += clampedX * TOUCH_LOOK_SENSITIVITY;
-    this.cameraPitchDelta += clampedY * TOUCH_LOOK_SENSITIVITY;
+    this.cameraYawDelta += clampedX * TOUCH_LOOK_SENSITIVITY * this.sensitivityMultiplier;
+    this.cameraPitchDelta += clampedY * TOUCH_LOOK_SENSITIVITY * this.sensitivityMultiplier;
   }
 
   consumeCameraDelta(out: CameraLookDelta = { yaw: 0, pitch: 0 }): CameraLookDelta {
@@ -346,8 +351,8 @@ export class InputManager {
     if (this.pointerLocked) {
       const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementX));
       const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementY));
-      this.cameraYawDelta += mx * MOUSE_SENSITIVITY;
-      this.cameraPitchDelta += my * MOUSE_SENSITIVITY;
+      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
+      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
       return;
     }
 
@@ -359,8 +364,8 @@ export class InputManager {
 
       const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
       const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
-      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * 1.25;
-      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * 1.25;
+      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
+      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
     }
   }
 

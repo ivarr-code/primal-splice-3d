@@ -1,0 +1,440 @@
+import * as THREE from 'three';
+import type { BiomeId } from '../data/biomes';
+import { getHeight } from '../world/TerrainHeight';
+
+export type MutationAttackStyle = 'human' | 'bear' | 'venom' | 'feral';
+
+interface DustParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  duration: number;
+  baseScale: number;
+  color: THREE.Color;
+}
+
+interface FireflySlot {
+  angle: number;
+  radius: number;
+  heightOffset: number;
+  phase: number;
+  speed: number;
+}
+
+interface SlashVfx {
+  group: THREE.Group;
+  materials: THREE.MeshBasicMaterial[];
+  age: number;
+  duration: number;
+  spinSpeed: number;
+  baseScale: number;
+}
+
+const DUST_POOL_SIZE = 96;
+const FIREFLY_POOL_SIZE = 44;
+
+const BIOME_DUST_COLORS: Readonly<Record<BiomeId, number>> = {
+  meadow: 0x9fc470,
+  pine_forest: 0x7a654f,
+  crater_desert: 0xc97b4b,
+};
+
+function buildCrescentGeometry(innerR: number, outerR: number, arcDeg: number): THREE.BufferGeometry {
+  const segments = 12;
+  const halfArc = (arcDeg * Math.PI) / 360;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const angle = -halfArc + t * halfArc * 2;
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+    const taper = Math.sin(t * Math.PI);
+    const rIn = innerR + (1 - taper) * 0.45;
+    const rOut = innerR + (outerR - innerR) * (0.35 + taper * 0.65);
+
+    positions.push(sinA * rIn, 0, cosA * rIn);
+    positions.push(sinA * rOut, 0.06 * taper, cosA * rOut);
+
+    if (i < segments) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2);
+      indices.push(base + 1, base + 3, base + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Pooled InstancedMesh VFX system for steady 60 FPS on desktop & mobile:
+ * - Biome-colored low-poly running dust trails & skill landing dust rings (zero per-puff allocations)
+ * - Nighttime drifting fireflies around the player (auto-disabled during day or low-graphics mode)
+ * - Mutation-specific melee slash visuals (Bear triple claw, Venom tail whip, Feral lunge, Human arc)
+ */
+export class VfxSystem {
+  private readonly root = new THREE.Group();
+  private readonly dustGeo: THREE.OctahedronGeometry;
+  private readonly dustMat: THREE.MeshLambertMaterial;
+  private readonly dustMesh: THREE.InstancedMesh;
+  private readonly dustPool: DustParticleSlot[] = [];
+  private dustCursor = 0;
+
+  private readonly fireflyGeo: THREE.IcosahedronGeometry;
+  private readonly fireflyMat: THREE.MeshBasicMaterial;
+  private readonly fireflyMesh: THREE.InstancedMesh;
+  private readonly fireflies: FireflySlot[] = [];
+
+  private readonly arcNormalGeo: THREE.BufferGeometry;
+  private readonly arcClawGeo: THREE.BufferGeometry;
+  private readonly arcWhipGeo: THREE.BufferGeometry;
+  private readonly activeSlashes: SlashVfx[] = [];
+
+  private readonly dummy = new THREE.Object3D();
+  private footstepAccum = 0;
+  private lowGraphics = false;
+  private elapsed = 0;
+
+  constructor(scene: THREE.Scene) {
+    this.root.name = 'vfx_root';
+
+    // 1. Pooled InstancedMesh for running dust puffs & landing dust rings
+    this.dustGeo = new THREE.OctahedronGeometry(0.18, 0);
+    this.dustMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      flatShading: true,
+    });
+    this.dustMesh = new THREE.InstancedMesh(this.dustGeo, this.dustMat, DUST_POOL_SIZE);
+    this.dustMesh.frustumCulled = false;
+    this.dustMesh.castShadow = false;
+    this.dustMesh.receiveShadow = false;
+
+    const zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+    const defaultCol = new THREE.Color(0xffffff);
+    for (let i = 0; i < DUST_POOL_SIZE; i++) {
+      this.dustPool.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        duration: 0.4,
+        baseScale: 1,
+        color: new THREE.Color(0xffffff),
+      });
+      this.dustMesh.setMatrixAt(i, zeroMatrix);
+      this.dustMesh.setColorAt(i, defaultCol);
+    }
+    this.dustMesh.instanceMatrix.needsUpdate = true;
+    this.root.add(this.dustMesh);
+
+    // 2. Pooled InstancedMesh for atmospheric night fireflies
+    this.fireflyGeo = new THREE.IcosahedronGeometry(0.085, 0);
+    this.fireflyMat = new THREE.MeshBasicMaterial({
+      color: 0xd9ff66,
+      transparent: true,
+      opacity: 0.9,
+      fog: false,
+    });
+    this.fireflyMesh = new THREE.InstancedMesh(this.fireflyGeo, this.fireflyMat, FIREFLY_POOL_SIZE);
+    this.fireflyMesh.frustumCulled = false;
+    this.fireflyMesh.visible = false;
+
+    for (let i = 0; i < FIREFLY_POOL_SIZE; i++) {
+      this.fireflies.push({
+        angle: Math.random() * Math.PI * 2,
+        radius: 3.5 + Math.random() * 19,
+        heightOffset: 0.75 + Math.random() * 2.8,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.16 + Math.random() * 0.25,
+      });
+      this.fireflyMesh.setMatrixAt(i, zeroMatrix);
+    }
+    this.fireflyMesh.instanceMatrix.needsUpdate = true;
+    this.root.add(this.fireflyMesh);
+
+    // 3. Shared slash arc geometries per mutation archetype
+    this.arcNormalGeo = buildCrescentGeometry(1.15, 2.85, 128);
+    this.arcClawGeo = buildCrescentGeometry(1.25, 3.25, 165);
+    this.arcWhipGeo = buildCrescentGeometry(0.95, 3.55, 92);
+
+    scene.add(this.root);
+  }
+
+  setLowGraphics(enabled: boolean): void {
+    this.lowGraphics = enabled;
+    if (enabled) {
+      this.fireflyMesh.visible = false;
+    }
+  }
+
+  /** Spawns a pooled biome-colored footstep dust puff behind the player. */
+  emitFootstepDust(x: number, y: number, z: number, biomeId: BiomeId): void {
+    const colorHex = BIOME_DUST_COLORS[biomeId] ?? 0x9fc470;
+    const slot = this.dustPool[this.dustCursor];
+    this.dustCursor = (this.dustCursor + 1) % DUST_POOL_SIZE;
+
+    slot.active = true;
+    slot.x = x + (Math.random() - 0.5) * 0.4;
+    slot.y = y + 0.14;
+    slot.z = z + (Math.random() - 0.5) * 0.4;
+    slot.vx = (Math.random() - 0.5) * 1.4;
+    slot.vy = 0.8 + Math.random() * 1.1;
+    slot.vz = (Math.random() - 0.5) * 1.4;
+    slot.age = 0;
+    slot.duration = 0.36 + Math.random() * 0.16;
+    slot.baseScale = 0.65 + Math.random() * 0.55;
+    slot.color.setHex(colorHex);
+    this.dustMesh.setColorAt(this.dustCursor === 0 ? DUST_POOL_SIZE - 1 : this.dustCursor - 1, slot.color);
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Spawns a circular pooled dust wave ring (for Burst Hop, Sky Dive, Quake Stomp landings). */
+  spawnDustRing(x: number, y: number, z: number, radius: number, colorHex: number, count = 16): void {
+    const effectiveCount = this.lowGraphics ? Math.max(6, Math.floor(count * 0.5)) : count;
+    for (let i = 0; i < effectiveCount; i++) {
+      const idx = this.dustCursor;
+      this.dustCursor = (this.dustCursor + 1) % DUST_POOL_SIZE;
+      const slot = this.dustPool[idx];
+
+      const angle = (i / effectiveCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
+      const speed = 2.6 + radius * 1.15 + Math.random() * 1.4;
+
+      slot.active = true;
+      slot.x = x + Math.cos(angle) * 0.5;
+      slot.y = y + 0.18;
+      slot.z = z + Math.sin(angle) * 0.5;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = 1.4 + Math.random() * 1.6;
+      slot.vz = Math.sin(angle) * speed;
+      slot.age = 0;
+      slot.duration = 0.45 + Math.random() * 0.2;
+      slot.baseScale = 0.9 + Math.random() * 0.65;
+      slot.color.setHex(colorHex);
+      this.dustMesh.setColorAt(idx, slot.color);
+    }
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Spawns a mutation-themed melee slash arc matching the chimera's dominant offensive DNA. */
+  spawnMutationSlash(
+    origin: THREE.Vector3,
+    yaw: number,
+    style: MutationAttackStyle,
+    scale = 1.0,
+    customColor?: number,
+  ): void {
+    const group = new THREE.Group();
+    group.position.set(origin.x, origin.y + 1.05, origin.z);
+    group.rotation.y = yaw;
+    group.scale.setScalar(scale);
+
+    const materials: THREE.MeshBasicMaterial[] = [];
+
+    if (style === 'bear') {
+      // Triple glowing orange-red grizzly claw streaks stacked vertically
+      const clawColors = [0xff6b2b, 0xfb923c, 0xef4444];
+      const yOffsets = [-0.22, 0, 0.22];
+      for (let i = 0; i < 3; i++) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: customColor ?? clawColors[i],
+          transparent: true,
+          opacity: 0.88,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(this.arcClawGeo, mat);
+        mesh.position.y = yOffsets[i];
+        mesh.rotation.z = (i - 1) * 0.14;
+        group.add(mesh);
+        materials.push(mat);
+      }
+    } else if (style === 'venom') {
+      // Neon purple/green whip lash double trail
+      const mat1 = new THREE.MeshBasicMaterial({
+        color: customColor ?? 0xc026d3,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mat2 = new THREE.MeshBasicMaterial({
+        color: 0x84ff3d,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const m1 = new THREE.Mesh(this.arcWhipGeo, mat1);
+      const m2 = new THREE.Mesh(this.arcWhipGeo, mat2);
+      m2.position.y = 0.14;
+      m2.scale.setScalar(0.88);
+      group.add(m1, m2);
+      materials.push(mat1, mat2);
+    } else if (style === 'feral') {
+      // Fierce crimson-amber lunge slash
+      const mat = new THREE.MeshBasicMaterial({
+        color: customColor ?? 0xf97316,
+        transparent: true,
+        opacity: 0.88,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.arcNormalGeo, mat);
+      mesh.rotation.z = 0.18;
+      group.add(mesh);
+      materials.push(mat);
+    } else {
+      // Clean crisp white-cyan human melee arc
+      const mat = new THREE.MeshBasicMaterial({
+        color: customColor ?? 0xcffafe,
+        transparent: true,
+        opacity: 0.84,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.arcNormalGeo, mat);
+      group.add(mesh);
+      materials.push(mat);
+    }
+
+    this.root.add(group);
+    this.activeSlashes.push({
+      group,
+      materials,
+      age: 0,
+      duration: style === 'bear' ? 0.21 : 0.17,
+      spinSpeed: style === 'venom' ? 5.2 : 3.8,
+      baseScale: scale,
+    });
+  }
+
+  update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    isMovingOnGround: boolean,
+    biomeId: BiomeId,
+    nightIntensity: number,
+  ): void {
+    this.elapsed += dt;
+
+    // 1. Emit footstep dust puffs while running
+    if (isMovingOnGround) {
+      this.footstepAccum += dt;
+      const interval = this.lowGraphics ? 0.16 : 0.085;
+      if (this.footstepAccum >= interval) {
+        this.footstepAccum = 0;
+        this.emitFootstepDust(playerPos.x, playerPos.y, playerPos.z, biomeId);
+      }
+    } else {
+      this.footstepAccum = 0.05;
+    }
+
+    // 2. Update pooled dust InstancedMesh
+    let dustDirty = false;
+    for (let i = 0; i < DUST_POOL_SIZE; i++) {
+      const p = this.dustPool[i];
+      if (!p.active) continue;
+
+      dustDirty = true;
+      p.age += dt;
+      const t = p.age / p.duration;
+      if (t >= 1) {
+        p.active = false;
+        this.dummy.position.set(0, -100, 0);
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.dustMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      p.vy -= 4.2 * dt;
+      p.vx *= Math.exp(-3.5 * dt);
+      p.vz *= Math.exp(-3.5 * dt);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+
+      const s = p.baseScale * (t < 0.2 ? 0.5 + (t / 0.2) * 0.7 : (1 - t) * 1.45);
+      this.dummy.position.set(p.x, p.y, p.z);
+      this.dummy.rotation.set(p.age * 3, p.age * 4, 0);
+      this.dummy.scale.setScalar(Math.max(0.01, s));
+      this.dummy.updateMatrix();
+      this.dustMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (dustDirty) {
+      this.dustMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3. Update nighttime fireflies around player (auto-off in daylight or low graphics)
+    const showFireflies = !this.lowGraphics && nightIntensity > 0.15;
+    this.fireflyMesh.visible = showFireflies;
+    if (showFireflies) {
+      const intensityScale = Math.min(1, (nightIntensity - 0.15) / 0.65);
+      for (let i = 0; i < FIREFLY_POOL_SIZE; i++) {
+        const f = this.fireflies[i];
+        f.angle += dt * f.speed;
+        const fx = playerPos.x + Math.cos(f.angle) * f.radius;
+        const fz = playerPos.z + Math.sin(f.angle) * f.radius;
+        const fy =
+          getHeight(fx, fz) +
+          f.heightOffset +
+          Math.sin(this.elapsed * 2.1 + f.phase) * 0.45;
+        const pulse = (0.35 + 0.65 * Math.max(0, Math.sin(this.elapsed * 3.4 + f.phase * 1.7))) * intensityScale;
+
+        this.dummy.position.set(fx, fy, fz);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.setScalar(pulse);
+        this.dummy.updateMatrix();
+        this.fireflyMesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.fireflyMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 4. Update active mutation slash arcs
+    for (let i = this.activeSlashes.length - 1; i >= 0; i--) {
+      const s = this.activeSlashes[i];
+      s.age += dt;
+      const t = s.age / s.duration;
+      if (t >= 1) {
+        this.activeSlashes.splice(i, 1);
+        this.root.remove(s.group);
+        for (const m of s.materials) m.dispose();
+      } else {
+        s.group.rotation.y += dt * s.spinSpeed;
+        s.group.scale.setScalar(s.baseScale * (1 + t * 0.25));
+        const op = (1 - t) * 0.88;
+        for (const m of s.materials) m.opacity = op;
+      }
+    }
+  }
+
+  dispose(): void {
+    this.root.remove(this.dustMesh, this.fireflyMesh);
+    this.dustGeo.dispose();
+    this.dustMat.dispose();
+    this.fireflyGeo.dispose();
+    this.fireflyMat.dispose();
+    this.arcNormalGeo.dispose();
+    this.arcClawGeo.dispose();
+    this.arcWhipGeo.dispose();
+    for (const s of this.activeSlashes) {
+      this.root.remove(s.group);
+      for (const m of s.materials) m.dispose();
+    }
+    this.activeSlashes.length = 0;
+  }
+}

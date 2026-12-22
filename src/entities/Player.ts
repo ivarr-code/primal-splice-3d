@@ -4,6 +4,7 @@ import type { AssetFactory, PlayerRigParts, SocketName } from '../core/AssetFact
 import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
 import type { MoveVector } from '../core/InputManager';
 import type { ChimeraAnimHandles } from '../systems/ChimeraRigBuilder';
+import type { MutationAttackStyle } from '../systems/VfxSystem';
 import type { CollisionRegistry, Position2D } from '../world/CollisionRegistry';
 import { getHeight } from '../world/TerrainHeight';
 
@@ -34,7 +35,8 @@ export class Player {
   maxHp = 100;
   hp = 100;
   xp = 0;
-  attackDamage = 18;
+  attackDamage = 20;
+  attackStyle: MutationAttackStyle = 'human';
   armor = 0;
   critChance = 0.05;
   dotDurationMult = 1.0;
@@ -100,6 +102,14 @@ export class Player {
 
   get isLeaping(): boolean {
     return this.leapTimer > 0;
+  }
+
+  get isMovingOnGround(): boolean {
+    return !this.isDead && !this.isLeaping && this.currentSpeedRatio > 0.25;
+  }
+
+  setAttackStyle(style: MutationAttackStyle): void {
+    this.attackStyle = style;
   }
 
   getSocket(name: SocketName): THREE.Group {
@@ -512,21 +522,43 @@ export class Player {
     this.rig.rightArmPivot.rotation.z = -0.08 - breath * 0.8;
 
     let torsoTwistY = 0;
+    let attackLeanX = 0;
     if (this.attackAnimTimer > 0) {
       const progress = 1 - this.attackAnimTimer / PLAYER_ATTACK_ANIM_DURATION;
       const slashArc = Math.sin(progress * Math.PI);
-      // Sweeping right-arm slash across the front with torso follow-through
-      this.rig.rightArmPivot.rotation.x = -1.55 * slashArc;
-      this.rig.rightArmPivot.rotation.z = -0.35 - (progress - 0.5) * 1.45;
-      this.rig.leftArmPivot.rotation.x = 0.45 * slashArc;
-      torsoTwistY = (0.5 - progress) * 0.95;
+
+      if (this.attackStyle === 'bear') {
+        // Wide two-armed heavy grizzly double claw swipe
+        this.rig.rightArmPivot.rotation.x = -1.75 * slashArc;
+        this.rig.leftArmPivot.rotation.x = -1.65 * slashArc;
+        this.rig.rightArmPivot.rotation.z = -0.55 - (progress - 0.5) * 1.5;
+        this.rig.leftArmPivot.rotation.z = 0.55 + (progress - 0.5) * 1.5;
+        attackLeanX = 0.22 * slashArc;
+      } else if (this.attackStyle === 'venom') {
+        // Rapid whip lash with subtle arm counterbalance
+        this.rig.rightArmPivot.rotation.x = -1.1 * slashArc;
+        this.rig.leftArmPivot.rotation.x = 0.65 * slashArc;
+        torsoTwistY = (0.5 - progress) * 1.15;
+        attackLeanX = 0.16 * slashArc;
+      } else if (this.attackStyle === 'feral') {
+        // Aggressive forward lunge/headbutt snap
+        this.rig.rightArmPivot.rotation.x = -1.25 * slashArc;
+        this.rig.leftArmPivot.rotation.x = -1.1 * slashArc;
+        attackLeanX = 0.34 * slashArc;
+      } else {
+        // Clean human single-arm slash
+        this.rig.rightArmPivot.rotation.x = -1.55 * slashArc;
+        this.rig.rightArmPivot.rotation.z = -0.35 - (progress - 0.5) * 1.45;
+        this.rig.leftArmPivot.rotation.x = 0.45 * slashArc;
+        torsoTwistY = (0.5 - progress) * 0.95;
+      }
     }
 
     // Subtle body bounce and forward lean while moving
     this.rig.bodyPivot.position.y = bob;
     this.rig.torsoGroup.position.y = 0.88 + breath * 0.45;
     this.rig.torsoGroup.scale.set(1 + breath * 0.4, 1 + breath, 1 + breath * 0.4);
-    this.rig.torsoGroup.rotation.x = moveRatio * 0.11;
+    this.rig.torsoGroup.rotation.x = moveRatio * 0.11 + attackLeanX;
     this.rig.torsoGroup.rotation.y = torsoTwistY;
     this.rig.headGroup.rotation.x = -moveRatio * 0.06;
 

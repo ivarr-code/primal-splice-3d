@@ -3,12 +3,20 @@ import type { EventBus } from '../core/EventBus';
 
 const AUDIO_MUTE_STORAGE_KEY = 'primal_splice_audio_muted_v1';
 
-// Warm organic pentatonic/Lydian wilderness chords (frequencies in Hz)
-const AMBIENT_CHORDS: readonly (readonly number[])[] = [
+// Warm organic pentatonic/Lydian wilderness chords (daytime, frequencies in Hz)
+const DAY_AMBIENT_CHORDS: readonly (readonly number[])[] = [
   [130.81, 196.0, 246.94, 293.66], // Cmaj9
   [146.83, 220.0, 261.63, 329.63], // Dm9
   [110.0, 164.81, 220.0, 293.66],  // Am11
   [174.61, 220.0, 261.63, 329.63], // Fmaj7
+];
+
+// Mysterious cool Dorian/minor pads (nighttime, frequencies in Hz)
+const NIGHT_AMBIENT_CHORDS: readonly (readonly number[])[] = [
+  [110.0, 164.81, 207.65, 246.94], // Am(maj9) / nocturnal
+  [98.0, 146.83, 196.0, 233.08],   // Gm7
+  [87.31, 130.81, 174.61, 220.0],  // Fmaj7 dark
+  [123.47, 164.81, 196.0, 246.94], // Em/B haunting
 ];
 
 /**
@@ -25,6 +33,7 @@ export class AudioSystem {
   private noiseBuffer: AudioBuffer | null = null;
 
   private muted: boolean;
+  private isNightAtmosphere = false;
   private bgmTimerId: number | null = null;
   private chordIndex = 0;
   private readonly unsubscribers: Array<() => void> = [];
@@ -65,6 +74,9 @@ export class AudioSystem {
       this.events.on('mutation:purgeRequired', () => this.playPurgeWhoosh()),
       this.events.on('skill:used', ({ animal }) => this.playSkillSfx(animal.id)),
       this.events.on('player:died', () => this.playDefeatTone()),
+      this.events.on('time:phaseChanged', ({ isNight }) => {
+        this.isNightAtmosphere = isNight;
+      }),
     );
   }
 
@@ -195,14 +207,17 @@ export class AudioSystem {
     if (!this.ctx || !this.bgmGain || this.ctx.state !== 'running') return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const chord = AMBIENT_CHORDS[this.chordIndex % AMBIENT_CHORDS.length];
+    const palette = this.isNightAtmosphere ? NIGHT_AMBIENT_CHORDS : DAY_AMBIENT_CHORDS;
+    const chord = palette[this.chordIndex % palette.length];
     this.chordIndex++;
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(340, now);
-    filter.frequency.linearRampToValueAtTime(520, now + 2.4);
-    filter.frequency.linearRampToValueAtTime(310, now + 5.2);
+    const baseCut = this.isNightAtmosphere ? 240 : 340;
+    const peakCut = this.isNightAtmosphere ? 370 : 520;
+    filter.frequency.setValueAtTime(baseCut, now);
+    filter.frequency.linearRampToValueAtTime(peakCut, now + 2.4);
+    filter.frequency.linearRampToValueAtTime(baseCut * 0.9, now + 5.2);
     filter.connect(this.bgmGain);
 
     for (let i = 0; i < chord.length; i++) {

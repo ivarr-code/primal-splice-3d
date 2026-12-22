@@ -12,11 +12,12 @@ import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
 import type { CameraRig } from './CameraRig';
 import { ChimeraRigBuilder } from './ChimeraRigBuilder';
+import type { MutationAttackStyle } from './VfxSystem';
 
 export const MAX_DNA_SLOTS = 5;
 
 const BASE_MAX_HP = 100;
-const BASE_ATTACK = 18;
+const BASE_ATTACK = 20;
 const BASE_SPEED = 10.5;
 const BASE_CRIT = 0.05;
 const APEX_STAT_MULT = 1.2;
@@ -402,6 +403,7 @@ export class MutationSystem {
 
     const animHandles = this.rigBuilder.rebuild(this.player.sockets, this.activeDNA);
     this.player.setChimeraRig(animHandles, visualScale);
+    this.player.setAttackStyle(this.resolveDominantAttackStyle());
     this.player.applyComputedStats(stats);
 
     this.cameraRig.scaleFactor = cameraScale;
@@ -443,5 +445,13 @@ export class MutationSystem {
       );
       this.player.triggerEvolutionGlow(burstColor);
     }
+  }
+
+  private resolveDominantAttackStyle(): MutationAttackStyle {
+    const ids = new Set(this.activeDNA.map((d) => d.id));
+    if (ids.has('bear')) return 'bear';
+    if (ids.has('scorpion') || ids.has('cobra')) return 'venom';
+    if (ids.has('wolf') || ids.has('deer') || ids.has('boar')) return 'feral';
+    return 'human';
   }
 }

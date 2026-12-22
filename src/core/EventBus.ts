@@ -7,6 +7,16 @@ export interface WorldPoint {
   z: number;
 }
 
+export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night';
+
+export type GraphicsMode = 'normal' | 'low';
+
+export interface GameSettings {
+  readonly cameraSensitivity: number;
+  readonly cameraShake: boolean;
+  readonly graphicsMode: GraphicsMode;
+}
+
 export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
 
 export interface ComputedPlayerStats {
@@ -122,6 +132,13 @@ export interface GameEventMap {
   };
   'audio:muteChanged': {
     muted: boolean;
+  };
+  'time:phaseChanged': {
+    phase: DayPhase;
+    isNight: boolean;
+  };
+  'settings:changed': {
+    settings: GameSettings;
   };
   DNA_COLLECTED: {
     animal: AnimalData;

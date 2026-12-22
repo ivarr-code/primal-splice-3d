@@ -5,6 +5,8 @@ import type { Animal, DotKind } from '../entities/Animal';
 import type { DnaOrb } from '../entities/DnaOrb';
 import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
+import type { CameraRig } from './CameraRig';
+import type { VfxSystem } from './VfxSystem';
 
 const MELEE_RANGE = 3.25;
 const MELEE_HALF_ARC_COS = Math.cos((135 * Math.PI) / 360);
@@ -35,12 +37,15 @@ export class CombatSystem {
   private readonly skillCooldowns = new Map<AnimalId, number>();
   private activeCharge: ActiveChargeAttack | null = null;
   private hudCooldownSyncAccum = 0;
+  private isNightBonusActive = false;
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
     private readonly player: Player,
     private readonly entities: EntityManager,
     private readonly events: EventBus,
+    private readonly vfx: VfxSystem,
+    private readonly cameraRig: CameraRig,
   ) {
     this.unsubscribers.push(
       this.events.on('mutation:changed', ({ skillSlots }) => {
@@ -61,7 +66,8 @@ export class CombatSystem {
     return t;
   }
 
-  update(dt: number, input: InputManager, cameraYaw: number): void {
+  update(dt: number, input: InputManager, cameraYaw: number, isNight = false): void {
+    this.isNightBonusActive = isNight;
     // 1. Tick skill cooldowns
     let anyCdTicking = false;
     for (const [id, remaining] of this.skillCooldowns) {
@@ -138,6 +144,8 @@ export class CombatSystem {
     const appliedDamage = this.player.takeDamage(animal.data.attack, dirX, dirZ, 7.5);
     if (appliedDamage <= 0) return;
 
+    this.cameraRig.addTrauma(animal.data.isBoss ? 0.36 : 0.24);
+
     this.entities.spawnImpactParticles(
       {
         x: this.player.position.x,
@@ -178,6 +186,14 @@ export class CombatSystem {
       24,
       8.5,
     );
+
+    // Proximity-scaled heavy camera shake on Boss AoE slam/nova
+    const distToBossAoe = Math.hypot(this.player.position.x - centerX, this.player.position.z - centerZ);
+    if (distToBossAoe <= radius + 16) {
+      const prox = 1 - Math.min(1, distToBossAoe / (radius + 16));
+      this.cameraRig.addTrauma(0.38 + prox * 0.45);
+    }
+    this.vfx.spawnDustRing(centerX, boss.position.y, centerZ, radius * 0.8, fxColor, 20);
 
     // Check immediate player blast hit
     if (!this.player.isDead) {
@@ -267,11 +283,14 @@ export class CombatSystem {
     if (!this.player.tryStartAttack(aimYaw)) return;
 
     this.events.emit('combat:swing', {});
-    this.entities.spawnSlashEffect(this.player.position, aimYaw, 0xbefcf5, 1.0);
+    if (this.player.attackStyle === 'venom') {
+      this.player.triggerTailWhip();
+    }
+    this.vfx.spawnMutationSlash(this.player.position, aimYaw, this.player.attackStyle, 1.0);
     const hitCount = this.applyArcHit(
       aimYaw,
-      MELEE_RANGE,
-      MELEE_HALF_ARC_COS,
+      this.player.attackStyle === 'bear' ? MELEE_RANGE + 0.35 : MELEE_RANGE,
+      this.player.attackStyle === 'bear' ? Math.cos((160 * Math.PI) / 360) : MELEE_HALF_ARC_COS,
       this.player.attackDamage,
       10.5,
       'normal',
@@ -304,13 +323,21 @@ export class CombatSystem {
 
     switch (animal.id) {
       case 'rabbit': {
-        // Burst Hop: nimble forward dash + brief invulnerability
+        // Burst Hop: nimble forward dash + brief invulnerability + dust ring takeoff
         this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.4, 0.24, 0.45);
+        this.vfx.spawnDustRing(
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z,
+          2.0,
+          0xf4ede2,
+          12,
+        );
         this.entities.spawnImpactParticles(
           { x: this.player.position.x, y: this.player.position.y + 0.4, z: this.player.position.z },
           0xf4ede2,
-          12,
-          5.5,
+          10,
+          5.2,
         );
         break;
       }
@@ -379,11 +406,13 @@ export class CombatSystem {
       }
 
       case 'rhino': {
-        // Quake Stomp: heavy radial earth slam AoE + strong circular knockback
+        // Quake Stomp: heavy radial earth slam AoE + strong circular knockback + camera shake
         const px = this.player.position.x;
         const pz = this.player.position.z;
+        this.cameraRig.addTrauma(0.55);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 4.8, 0xb0b8c2, 20);
         this.entities.spawnAoeTelegraph(px, pz, 5.1, 0.24, 0xb0b8c2);
-        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.4, z: pz }, 0x9ca3af, 22, 8.2);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.4, z: pz }, 0x9ca3af, 18, 8.0);
         const hits = this.applyAoeHit(
           px,
           pz,
@@ -445,11 +474,13 @@ export class CombatSystem {
         this.player.triggerLeap(dirX, dirZ, 8.2, 0.44, 3.6, () => {
           const px = this.player.position.x;
           const pz = this.player.position.z;
+          this.cameraRig.addTrauma(0.46);
+          this.vfx.spawnDustRing(px, this.player.position.y, pz, 4.2, 0xfbbf24, 18);
           this.entities.spawnImpactParticles(
             { x: px, y: this.player.position.y + 0.5, z: pz },
             0xfbbf24,
-            20,
-            7.4,
+            16,
+            7.2,
           );
           const hits = this.applyAoeHit(
             px,
@@ -465,9 +496,10 @@ export class CombatSystem {
       }
 
       case 'bear': {
-        // Grizzly Cleave: wide 220° heavy claw cleave + strong knockback
+        // Grizzly Cleave: wide 220° heavy triple-claw cleave + strong knockback + shake
         this.player.tryStartAttack(yaw);
-        this.entities.spawnSlashEffect(this.player.position, yaw, 0xfbbf24, 1.48);
+        this.cameraRig.addTrauma(0.44);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'bear', 1.42, 0xfbbf24);
         const hits = this.applyArcHit(
           yaw,
           4.4,
@@ -483,7 +515,7 @@ export class CombatSystem {
       case 'scorpion': {
         // Apex Sting: medium-range piercing tail thrust + strong Poison DoT
         this.player.triggerTailWhip();
-        this.entities.spawnSlashEffect(this.player.position, yaw, 0x84ff3d, 1.32);
+        this.vfx.spawnMutationSlash(this.player.position, yaw, 'venom', 1.28, 0x84ff3d);
         const stingTipX = this.player.position.x + dirX * 3.2;
         const stingTipZ = this.player.position.z + dirZ * 3.2;
         this.entities.spawnImpactParticles(
@@ -677,6 +709,10 @@ export class CombatSystem {
     const damage = isCrit ? Math.round(baseDamage * CRIT_MULTIPLIER) : baseDamage;
     const killed = animal.takeDamage(damage, dirX, dirZ, knockback);
 
+    if (isCrit) {
+      this.cameraRig.addTrauma(0.24);
+    }
+
     if (!killed && dot) {
       animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
     }
@@ -714,7 +750,10 @@ export class CombatSystem {
       const dropY = animal.position.y;
       const data = animal.data;
 
-      this.player.addXp(data.xpReward);
+      const xpGain = this.isNightBonusActive
+        ? Math.round(data.xpReward * 1.25)
+        : data.xpReward;
+      this.player.addXp(xpGain);
 
       if (data.isBoss && data.dnaSpeciesId) {
         const linkedSpecies = ANIMAL_BY_ID[data.dnaSpeciesId];
@@ -729,7 +768,7 @@ export class CombatSystem {
           position: { x: dropX, y: dropY, z: dropZ },
         });
         this.events.emit('hud:toast', {
-          message: `🏆 BOSS DIKALAHKAN: ${data.name}! Apex DNA Orb terjatuh (+${data.xpReward} XP)`,
+          message: `🏆 BOSS DIKALAHKAN: ${data.name}! Apex DNA Orb terjatuh (+${xpGain} XP${this.isNightBonusActive ? ' Malam' : ''})`,
           accentColor: '#fbbf24',
         });
       } else {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { AssetFactory } from './AssetFactory';
-import { EventBus } from './EventBus';
+import { EventBus, type GameSettings } from './EventBus';
 import { InputManager, type CameraLookDelta, type MoveVector } from './InputManager';
 import { CollisionRegistry } from '../world/CollisionRegistry';
 import { WorldGenerator } from '../world/WorldGenerator';
@@ -10,9 +10,11 @@ import { AnimalAISystem } from '../systems/AnimalAISystem';
 import { AudioSystem } from '../systems/AudioSystem';
 import { CameraRig } from '../systems/CameraRig';
 import { CombatSystem } from '../systems/CombatSystem';
+import { DayNightSystem, DEFAULT_START_TIME_OF_DAY } from '../systems/DayNightSystem';
 import { LeaderboardService } from '../systems/LeaderboardService';
 import { MutationSystem } from '../systems/MutationSystem';
 import { SaveManager } from '../systems/SaveManager';
+import { VfxSystem } from '../systems/VfxSystem';
 import { HudOverlay } from '../ui/HudOverlay';
 import { LeaderboardPanel } from '../ui/LeaderboardPanel';
 import { MutationModal } from '../ui/MutationModal';
@@ -47,6 +49,8 @@ export class GameEngine {
   readonly animalAI: AnimalAISystem;
   readonly combat: CombatSystem;
   readonly mutations: MutationSystem;
+  readonly dayNight: DayNightSystem;
+  readonly vfx: VfxSystem;
   readonly audio: AudioSystem;
   readonly saveManager: SaveManager;
   readonly leaderboard: LeaderboardService;
@@ -57,6 +61,7 @@ export class GameEngine {
   readonly touchControls: TouchControls;
 
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunOffset = new THREE.Vector3(28, 46, 22);
   private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
   private readonly cameraLookBuffer: CameraLookDelta = { yaw: 0, pitch: 0 };
@@ -68,6 +73,8 @@ export class GameEngine {
   private timeScale = 1.0;
 
   private mode: GameMode = 'menu';
+  private settingsOpenedFromRank = false;
+  private currentSettings: GameSettings;
   private currentRunSessionId = '';
   private survivalTime = 0;
   private killsCount = 0;
@@ -101,9 +108,9 @@ export class GameEngine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // Hemisphere + shadow-casting DirectionalLight (shadow camera follows player)
-    const hemiLight = new THREE.HemisphereLight(0xcbeeff, 0x5c6b47, 0.85);
-    this.scene.add(hemiLight);
+    // Hemisphere + shadow-casting DirectionalLight (driven dynamically by DayNightSystem)
+    this.hemiLight = new THREE.HemisphereLight(0xcbeeff, 0x5c6b47, 0.85);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff4d9, 1.65);
     this.sunLight.castShadow = true;
@@ -120,11 +127,15 @@ export class GameEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Phase 4 Core Services (Audio, Save, Leaderboard)
+    // Phase 4 & 6 Core Services (Audio, Save, Settings, Leaderboard, DayNight, Pooled VFX)
     this.audio = new AudioSystem(this.events);
     this.saveManager = new SaveManager(this.events);
     this.leaderboard = new LeaderboardService();
     this.playerName = this.saveManager.getPlayerName();
+    this.currentSettings = this.saveManager.loadSettings();
+
+    this.dayNight = new DayNightSystem(this.scene, this.sunLight, this.hemiLight, this.events);
+    this.vfx = new VfxSystem(this.scene);
 
     // World, Player & Wildlife Ecosystem
     this.world = new WorldGenerator(this.assets, this.collisions);
@@ -136,9 +147,6 @@ export class GameEngine {
     this.entities = new EntityManager(this.scene, this.assets, this.collisions, this.events);
     this.entities.populateInitialWildlife(this.player.position);
 
-    this.animalAI = new AnimalAISystem(this.entities, this.collisions);
-    this.combat = new CombatSystem(this.player, this.entities, this.events);
-
     // Behind-the-back TPS Camera & Input
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     this.cameraRig = new CameraRig(aspect, {
@@ -149,6 +157,15 @@ export class GameEngine {
       fov: 54,
     });
 
+    this.animalAI = new AnimalAISystem(this.entities, this.collisions);
+    this.combat = new CombatSystem(
+      this.player,
+      this.entities,
+      this.events,
+      this.vfx,
+      this.cameraRig,
+    );
+
     this.input = new InputManager(targets.canvas);
     this.hud = new HudOverlay(
       targets.hudRoot,
@@ -158,6 +175,11 @@ export class GameEngine {
     );
     this.hud.onToggleMute(() => {
       this.audio.toggleMute();
+    });
+    this.hud.onOpenSettings(() => {
+      if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
+        this.openSettingsModal(false);
+      }
     });
     this.hud.onOpenLeaderboard(() => {
       if (this.mode === 'playing' && !this.mutations.isPurgeModalOpen()) {
@@ -177,12 +199,18 @@ export class GameEngine {
       onCancel: () => this.mutations.cancelPurge(),
     });
 
-    // Phase 4 Start / Pause Leaderboard / Game Over Overlays
+    // Phase 4 & 6 Start / Pause Leaderboard / Settings / Game Over Overlays
     this.leaderboardPanel = new LeaderboardPanel(targets.hudRoot, this.playerName, {
       onStartNew: () => this.startNewRun(),
       onContinue: () => this.continueSavedRun(),
       onOpenLeaderboard: () => void this.openMenuLeaderboard(),
       onCloseLeaderboard: () => this.closeLeaderboard(),
+      onOpenSettings: () => this.openSettingsModal(this.mode === 'paused'),
+      onCloseSettings: () => this.closeSettingsModal(),
+      onSettingsChange: (next) => {
+        this.currentSettings = this.saveManager.saveSettings(next);
+        this.applySettings(this.currentSettings);
+      },
       onPlayAgain: () => this.startNewRun(),
       onBackToMenu: () => this.returnToStartMenu(),
       onNameChange: (name) => {
@@ -191,6 +219,7 @@ export class GameEngine {
     });
 
     this.touchControls = new TouchControls(targets.touchRoot, this.input);
+    this.applySettings(this.currentSettings);
 
     // Wire cross-system events
     this.engineUnsubscribers.push(
@@ -286,6 +315,8 @@ export class GameEngine {
     this.mutationModal.dispose();
     this.mutations.dispose();
     this.combat.dispose();
+    this.vfx.dispose();
+    this.dayNight.dispose();
     this.audio.dispose();
     this.hud.dispose();
     this.input.dispose();
@@ -294,6 +325,42 @@ export class GameEngine {
     this.assets.dispose();
     this.events.clear();
     this.renderer.dispose();
+  }
+
+  private applySettings(settings: GameSettings): void {
+    const isLow = settings.graphicsMode === 'low';
+    this.input.setCameraSensitivity(settings.cameraSensitivity);
+    this.cameraRig.setShakeEnabled(settings.cameraShake);
+    this.vfx.setLowGraphics(isLow);
+
+    const maxDpr = isLow ? 1.0 : 1.75;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+    this.sunLight.castShadow = !isLow;
+    this.renderer.shadowMap.enabled = !isLow;
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private openSettingsModal(fromRankModal: boolean): void {
+    this.settingsOpenedFromRank = fromRankModal;
+    if (this.mode === 'playing') {
+      this.mode = 'paused';
+      this.input.setInputLocked(true);
+      this.touchControls.setGameplayVisible(false);
+      this.saveCurrentRun();
+    }
+    this.leaderboardPanel.showSettings(this.currentSettings, this.mode === 'paused');
+  }
+
+  private closeSettingsModal(): void {
+    this.leaderboardPanel.hideSettings();
+    if (this.mode === 'paused' && !this.settingsOpenedFromRank) {
+      this.mode = 'playing';
+      this.input.setInputLocked(false);
+      this.touchControls.setGameplayVisible(true);
+    }
+    this.settingsOpenedFromRank = false;
   }
 
   private enterStartMenu(): void {
@@ -330,6 +397,7 @@ export class GameEngine {
     this.leaderboardPanel.hideLeaderboard();
 
     this.combat.respawnPlayer();
+    this.dayNight.setTimeOfDay(DEFAULT_START_TIME_OF_DAY);
     this.cameraRig.resetAngles(Math.PI, 18);
     this.cameraRig.snapToTarget(this.player.position);
 
@@ -364,6 +432,7 @@ export class GameEngine {
     // Restore mutations & Apex upgrades first so maxHp, chimera rig, and cameraRig.scaleFactor match saved run
     this.mutations.restoreFromIds(snap.activeDNAIds, snap.apexDNAIds ?? []);
     this.player.restoreState(snap.playerX, snap.playerZ, snap.hp, snap.xp);
+    this.dayNight.setTimeOfDay(snap.timeOfDay ?? DEFAULT_START_TIME_OF_DAY);
     this.entities.calmAllAnimals();
     this.cameraRig.snapToTarget(this.player.position);
 
@@ -475,6 +544,7 @@ export class GameEngine {
       killsCount: this.killsCount,
       apexKills: this.apexKills,
       powerScore: this.mutations.getPowerScore(),
+      timeOfDay: this.dayNight.getTimeOfDay(),
       timestamp: Date.now(),
     });
   }
@@ -534,14 +604,18 @@ export class GameEngine {
     }
 
     const cameraYaw = this.cameraRig.getYaw();
+    const isNight = this.dayNight.isNight();
 
     // Brief melee hitstop (~45ms) freezes combat simulation for crisp impact feel
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     } else {
+      this.dayNight.update(simDt, this.player.position);
+      this.dayNight.getLightOffset(this.sunOffset);
+
       this.input.getMoveVector(this.moveBuffer);
       if (this.mode === 'playing') {
-        this.combat.update(simDt, this.input, cameraYaw);
+        this.combat.update(simDt, this.input, cameraYaw, isNight);
         const hitstop = this.combat.consumeHitstop();
         if (hitstop > 0) {
           this.hitstopTimer = hitstop;
@@ -554,8 +628,16 @@ export class GameEngine {
         this.player,
         (animal) => this.combat.handleAnimalAttackPlayer(animal),
         (boss, cx, cz, r) => this.combat.handleBossAoeDetonate(boss, cx, cz, r),
+        isNight,
       );
       this.entities.update(simDt, this.player.position, this.cameraRig.camera.quaternion);
+      this.vfx.update(
+        simDt,
+        this.player.position,
+        this.player.isMovingOnGround,
+        this.player.getCurrentBiome().id,
+        this.dayNight.getNightIntensity(),
+      );
       this.world.update(simDt, this.elapsedSeconds);
     }
 
@@ -597,7 +679,8 @@ export class GameEngine {
   private handleResize(): void {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    const maxDpr = this.currentSettings.graphicsMode === 'low' ? 1.0 : 1.75;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.setSize(width, height, false);
     this.cameraRig.resize(width, height);
   }

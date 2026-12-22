@@ -49,6 +49,11 @@ export class CameraRig {
   private initialized = false;
   private orbitAngle = 0.5;
 
+  // Trauma-based camera shake
+  private shakeEnabled = true;
+  private trauma = 0;
+  private shakeSeed = 0;
+
   constructor(aspect: number, options: CameraRigOptions = {}) {
     this.baseDistance = options.baseDistance ?? 8.0;
     this.minPitch = (options.minPitchDeg ?? 5) * DEG2RAD;
@@ -74,6 +79,19 @@ export class CameraRig {
 
   set scaleFactor(value: number) {
     this.targetScaleFactor = Math.max(0.75, Math.min(2.4, value));
+  }
+
+  setShakeEnabled(enabled: boolean): void {
+    this.shakeEnabled = enabled;
+    if (!enabled) {
+      this.trauma = 0;
+    }
+  }
+
+  /** Adds trauma in [0..1] for smooth quadratic camera shake decay. */
+  addTrauma(amount: number): void {
+    if (!this.shakeEnabled || amount <= 0) return;
+    this.trauma = Math.min(1.0, this.trauma + amount);
   }
 
   /** Rotates behind-the-back camera smoothly from mouse or touch drag deltas. */
@@ -197,5 +215,19 @@ export class CameraRig {
 
     this.currentLookTarget.lerp(this.desiredLookTarget, followAlpha);
     this.camera.lookAt(this.currentLookTarget);
+
+    // Apply subtle trauma-based camera shake after lookAt so camera never drifts
+    if (this.shakeEnabled && this.trauma > 0.001) {
+      this.shakeSeed += dt * 42;
+      const shake = this.trauma * this.trauma;
+      const offsetAmp = 0.42 * shake;
+      this.camera.position.x += Math.sin(this.shakeSeed * 1.13) * offsetAmp;
+      this.camera.position.y += Math.cos(this.shakeSeed * 1.47) * offsetAmp * 0.7;
+      this.camera.position.z += Math.sin(this.shakeSeed * 0.89 + 1.2) * offsetAmp * 0.5;
+      this.camera.rotation.z += Math.sin(this.shakeSeed * 1.71) * 0.025 * shake;
+      this.trauma = Math.max(0, this.trauma - dt * 2.1);
+    } else {
+      this.trauma = 0;
+    }
   }
 }

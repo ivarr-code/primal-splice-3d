@@ -29,6 +29,7 @@ export interface AnimalRigParts {
   wings?: [THREE.Object3D, THREE.Object3D];
   tailPivot?: THREE.Object3D;
   claws?: [THREE.Object3D, THREE.Object3D];
+  nightEyes?: THREE.Mesh;
   hpBarGroup: THREE.Group;
   hpBarFill: THREE.Mesh;
   hpBarHeight: number;
@@ -47,6 +48,8 @@ interface AnimalGeometrySet {
   leftClaw?: THREE.BufferGeometry;
   rightClaw?: THREE.BufferGeometry;
   clawPos?: [number, number, number];
+  nightEyesGeo?: THREE.BufferGeometry;
+  nightEyesColor?: number;
   hpBarHeight: number;
 }
 
@@ -463,6 +466,18 @@ export class AssetFactory {
       claws = [leftClawPivot, rightClawPivot];
     }
 
+    // Nighttime glowing eyes overlay for predators & Bosses (unlit MeshBasicMaterial)
+    let nightEyes: THREE.Mesh | undefined;
+    if (geoSet.nightEyesGeo) {
+      const eyeGlowMat = new THREE.MeshBasicMaterial({
+        color: geoSet.nightEyesColor ?? 0xfacc15,
+        fog: false,
+      });
+      nightEyes = new THREE.Mesh(geoSet.nightEyesGeo, eyeGlowMat);
+      nightEyes.visible = false;
+      bodyGroup.add(nightEyes);
+    }
+
     // Mini overhead HP bar (hidden until animal takes damage)
     const hpBarGroup = new THREE.Group();
     const scaledBarHeight = geoSet.hpBarHeight * (animal.bossScale ?? 1);
@@ -492,6 +507,7 @@ export class AssetFactory {
       wings,
       tailPivot,
       claws,
+      nightEyes,
       hpBarGroup,
       hpBarFill,
       hpBarHeight: scaledBarHeight,
@@ -503,8 +519,35 @@ export class AssetFactory {
     if (existing) return existing;
 
     const built = this.buildAnimalGeometrySet(animal);
+    this.attachPredatorNightEyes(animal, built);
     this.animalGeoCache.set(animal.id, built);
     return built;
+  }
+
+  /** Creates a single merged pair of glowing eye cubes for predators & Bosses at night. */
+  private attachPredatorNightEyes(animal: AnimalData, set: AnimalGeometrySet): void {
+    const specs: Partial<
+      Record<AnimalId, { pos: [number, number, number]; size: number; color: number }>
+    > = {
+      wolf: { pos: [0.14, 0.94, 0.78], size: 0.065, color: 0xfacc15 },
+      eagle: { pos: [0.15, 0.56, 0.65], size: 0.065, color: 0xfde047 },
+      bear: { pos: [0.18, 1.22, 1.21], size: 0.075, color: 0xff5533 },
+      cobra: { pos: [0.13, 1.2, 0.51], size: 0.07, color: 0xa3e635 },
+      scorpion: { pos: [0.22, 0.56, 0.65], size: 0.085, color: 0xff4d4d },
+      boss_alpha_bear: { pos: [0.2, 1.28, 1.29], size: 0.105, color: 0xff6b2b },
+      boss_emperor_scorpion: { pos: [0.24, 0.6, 0.71], size: 0.115, color: 0xe879f9 },
+    };
+
+    const spec = specs[animal.id];
+    if (!spec) return;
+
+    const [ex, ey, ez] = spec.pos;
+    const s = spec.size;
+    set.nightEyesGeo = mergeColoredParts([
+      { geometry: new THREE.BoxGeometry(s, s, s * 0.8), color: 0xffffff, position: [-ex, ey, ez] },
+      { geometry: new THREE.BoxGeometry(s, s, s * 0.8), color: 0xffffff, position: [ex, ey, ez] },
+    ]);
+    set.nightEyesColor = spec.color;
   }
 
   private buildAnimalGeometrySet(animal: AnimalData): AnimalGeometrySet {
@@ -1197,6 +1240,7 @@ export class AssetFactory {
       set.tail?.dispose();
       set.leftClaw?.dispose();
       set.rightClaw?.dispose();
+      set.nightEyesGeo?.dispose();
     }
     this.animalGeoCache.clear();
     for (const d of this.sharedDisposables) {

@@ -1,9 +1,16 @@
 import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
 import { PLAYABLE_RADIUS } from '../data/biomes';
-import type { EventBus } from '../core/EventBus';
+import type { EventBus, GameSettings, GraphicsMode } from '../core/EventBus';
 
 export const SAVE_STORAGE_KEY = 'primal_splice_save_v1';
 const PLAYER_NAME_KEY = 'primal_splice_player_name_v1';
+const SETTINGS_STORAGE_KEY = 'primal_splice_settings_v1';
+
+export const DEFAULT_GAME_SETTINGS: GameSettings = {
+  cameraSensitivity: 1.0,
+  cameraShake: true,
+  graphicsMode: 'normal',
+};
 
 export interface SaveSnapshot {
   version: 1;
@@ -18,6 +25,7 @@ export interface SaveSnapshot {
   killsCount: number;
   apexKills: number;
   powerScore: number;
+  timeOfDay?: number;
   timestamp: number;
 }
 
@@ -80,6 +88,48 @@ export class SaveManager {
       // Ignore storage errors
     }
     return cleaned;
+  }
+
+  loadSettings(): GameSettings {
+    try {
+      const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_GAME_SETTINGS };
+      const parsed = JSON.parse(raw) as Partial<GameSettings>;
+      const sens =
+        typeof parsed.cameraSensitivity === 'number' && Number.isFinite(parsed.cameraSensitivity)
+          ? Math.max(0.5, Math.min(2.0, Math.round(parsed.cameraSensitivity * 10) / 10))
+          : DEFAULT_GAME_SETTINGS.cameraSensitivity;
+      const shake =
+        typeof parsed.cameraShake === 'boolean'
+          ? parsed.cameraShake
+          : DEFAULT_GAME_SETTINGS.cameraShake;
+      const graphics: GraphicsMode =
+        parsed.graphicsMode === 'low' || parsed.graphicsMode === 'normal'
+          ? parsed.graphicsMode
+          : DEFAULT_GAME_SETTINGS.graphicsMode;
+      return {
+        cameraSensitivity: sens,
+        cameraShake: shake,
+        graphicsMode: graphics,
+      };
+    } catch {
+      return { ...DEFAULT_GAME_SETTINGS };
+    }
+  }
+
+  saveSettings(settings: GameSettings): GameSettings {
+    const clean: GameSettings = {
+      cameraSensitivity: Math.max(0.5, Math.min(2.0, Math.round(settings.cameraSensitivity * 10) / 10)),
+      cameraShake: Boolean(settings.cameraShake),
+      graphicsMode: settings.graphicsMode === 'low' ? 'low' : 'normal',
+    };
+    try {
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
+    } catch {
+      // Ignore storage errors
+    }
+    this.events.emit('settings:changed', { settings: clean });
+    return clean;
   }
 
   private validateSnapshot(data: unknown): SaveSnapshot | null {
@@ -150,6 +200,10 @@ export class SaveManager {
       }
     }
 
+    const rawTime = num(obj.timeOfDay);
+    const timeOfDay =
+      rawTime !== null ? ((rawTime % 1) + 1) % 1 : undefined;
+
     return {
       version: 1,
       playerX: safeX,
@@ -163,6 +217,7 @@ export class SaveManager {
       killsCount: Math.max(0, Math.floor(killsCount)),
       apexKills: Math.max(0, Math.floor(apexKills)),
       powerScore: Math.max(0, Math.round(powerScore)),
+      timeOfDay,
       timestamp,
     };
   }

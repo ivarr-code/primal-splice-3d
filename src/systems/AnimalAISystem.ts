@@ -45,6 +45,7 @@ export class AnimalAISystem {
     player: Player,
     onAnimalStrike: AnimalAttackCallback,
     onBossAoeDetonate?: BossAoeDetonateCallback,
+    isNight = false,
   ): void {
     const animals = this.entities.getAnimals();
     const count = animals.length;
@@ -55,6 +56,9 @@ export class AnimalAISystem {
     for (let i = 0; i < count; i++) {
       const animal = animals[i];
       if (!animal.alive) continue;
+
+      // Toggle glowing predator & Boss eyes at night
+      animal.setNightMode(isNight);
 
       if (animal.attackCooldownTimer > 0) {
         animal.attackCooldownTimer = Math.max(0, animal.attackCooldownTimer - dt);
@@ -89,7 +93,11 @@ export class AnimalAISystem {
       const toHomeZ = animal.homePos.z - az;
       const distFromHome = Math.hypot(toHomeX, toHomeZ);
 
-      const { behavior, detectRadius, attackRange, speed, collisionRadius } = animal.data;
+      const { behavior, detectRadius: baseDetectRadius, attackRange, speed, collisionRadius } =
+        animal.data;
+      // Predators gain +20% detection radius at night (risk vs +25% night XP reward)
+      const detectRadius =
+        isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;
       const leashDist = animal.data.isBoss ? BOSS_LEASH_DISTANCE : LEASH_DISTANCE;
 
       // State transitions
