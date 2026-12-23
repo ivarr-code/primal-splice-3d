@@ -427,7 +427,7 @@ export class RivalChimera {
       this.rig.materials[i].color.setHex(rivalColors[i % rivalColors.length]);
     }
 
-    this.chimeraHandles = this.rigBuilder.rebuild(this.rig.sockets, this.dna);
+    this.chimeraHandles = this.rigBuilder.rebuildRig(this.rig, this.dna, true);
 
     // Glowing eyes on head (electric cyan for Ghost, golden for Prime, crimson for bot Rival)
     this.eyeMat = new THREE.MeshBasicMaterial({
@@ -437,9 +437,9 @@ export class RivalChimera {
     });
     const eyeGeo = new THREE.BoxGeometry(0.075, 0.055, 0.06);
     const lEye = new THREE.Mesh(eyeGeo, this.eyeMat);
-    lEye.position.set(-0.085, 0.23, 0.22);
+    lEye.position.set(-0.105, 0.27, 0.24);
     const rEye = new THREE.Mesh(eyeGeo, this.eyeMat);
-    rEye.position.set(0.085, 0.23, 0.22);
+    rEye.position.set(0.105, 0.27, 0.24);
     this.rig.headGroup.add(lEye, rEye);
     this.eyeMeshes.push(lEye, rEye);
 
@@ -709,7 +709,7 @@ export class RivalChimera {
   }
 
   dispose(): void {
-    this.rigBuilder.clearSockets(this.rig.sockets);
+    this.rigBuilder.clearRig(this.rig, true);
     this.rigBuilder.dispose();
     this.auraRingGeo.dispose();
     this.auraRingMat.dispose();

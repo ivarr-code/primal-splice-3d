@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { DayPhase, EventBus } from '../core/EventBus';
+import type { DayPhase, EventBus, GraphicsMode } from '../core/EventBus';
+import { TextureFactory } from '../core/TextureFactory';
+import { SkyDome } from '../world/SkyDome';
 
 /** Full day-night cycle length: 3.5 minutes (210 seconds). */
 export const FULL_DAY_SECONDS = 210;
@@ -137,6 +139,7 @@ export class DayNightSystem {
   private envIntensityScale = 1.0;
   private weatherFogMult = 1.0;
   private weatherSunDim = 1.0;
+  private weatherStormFactor = 0.0;
   private lightningFlash = 0;
   private eternalNightLocked = false;
   private primeShowdownActive = false;
@@ -144,18 +147,22 @@ export class DayNightSystem {
   private worldTier = 1;
 
   private readonly tmpSky = new THREE.Color();
+  private readonly tmpZenith = new THREE.Color();
+  private readonly tmpMidSky = new THREE.Color();
   private readonly tmpSun = new THREE.Color();
   private readonly tmpHemiSky = new THREE.Color();
   private readonly tmpHemiGround = new THREE.Color();
+  private readonly tmpSunDir = new THREE.Vector3(0.45, 0.72, 0.52).normalize();
   private readonly primeSkyColor = new THREE.Color(0x3a0f1d);
   private readonly primeSunColor = new THREE.Color(0xff5252);
   private readonly primeHemiSky = new THREE.Color(0x6e1f33);
   private readonly wtTintSky = new THREE.Color(0x522546);
+  private readonly stormHorizonColor = new THREE.Color(0x5a6b7c);
+  private readonly stormZenithColor = new THREE.Color(0x2d3a49);
   private readonly lightOffset = new THREE.Vector3(28, 46, 22);
+  private readonly lastAnchorPos = new THREE.Vector3();
 
-  private readonly starPoints: THREE.Points;
-  private readonly starGeo: THREE.BufferGeometry;
-  private readonly starMat: THREE.PointsMaterial;
+  private readonly skyDome: SkyDome;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -163,35 +170,8 @@ export class DayNightSystem {
     private readonly hemiLight: THREE.HemisphereLight,
     private readonly events: EventBus,
   ) {
-    // Lightweight night starfield dome (180 points, 1 draw call, hidden during daytime)
-    const starCount = 180;
-    const positions = new Float32Array(starCount * 3);
-    for (let i = 0; i < starCount; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.18 + Math.random() * 0.8); // Upper hemisphere above horizon
-      const r = 640;
-      positions[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
-      positions[i * 3 + 1] = Math.cos(phi) * r;
-      positions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
-    }
-
-    this.starGeo = new THREE.BufferGeometry();
-    this.starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    this.starMat = new THREE.PointsMaterial({
-      color: 0xe2eeff,
-      size: 2.6,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0,
-      fog: false,
-      depthWrite: false,
-    });
-    this.starPoints = new THREE.Points(this.starGeo, this.starMat);
-    this.starPoints.name = 'night_star_dome';
-    this.starPoints.visible = false;
-    this.scene.add(this.starPoints);
-
-    this.applyLighting();
+    this.skyDome = new SkyDome(this.scene);
+    this.applyLighting(0);
   }
 
   getTimeOfDay(): number {
@@ -236,11 +216,32 @@ export class DayNightSystem {
     this.applyLighting();
   }
 
-  /** Receives smooth fog, cloud dimming, and lightning flash values from WeatherSystem. */
-  setWeatherLighting(fogMultiplier: number, sunDimFactor: number, lightningFlash: number): void {
+  setGraphicsMode(mode: GraphicsMode): void {
+    this.skyDome.setGraphicsMode(mode);
+  }
+
+  /** Copies live sun direction, sun color & horizon sky color for Fresnel water shaders. */
+  getSkyLighting(
+    outSunDir: THREE.Vector3,
+    outSunColor: THREE.Color,
+    outHorizonColor: THREE.Color,
+  ): void {
+    outSunDir.copy(this.tmpSunDir);
+    outSunColor.copy(this.tmpSun);
+    outHorizonColor.copy(this.tmpSky);
+  }
+
+  /** Receives smooth fog, cloud dimming, lightning flash, and storm factor from WeatherSystem. */
+  setWeatherLighting(
+    fogMultiplier: number,
+    sunDimFactor: number,
+    lightningFlash: number,
+    stormFactor = 0,
+  ): void {
     this.weatherFogMult = Math.max(0.6, Math.min(3.5, fogMultiplier));
     this.weatherSunDim = Math.max(0.35, Math.min(1.0, sunDimFactor));
     this.lightningFlash = Math.max(0, Math.min(1.0, lightningFlash));
+    this.weatherStormFactor = Math.max(0, Math.min(1.0, stormFactor));
   }
 
   /** Locks the clock to deep night for Daily Challenge "Malam Abadi". */
@@ -248,12 +249,13 @@ export class DayNightSystem {
     this.eternalNightLocked = locked;
     if (locked) {
       this.timeOfDay = 0.9;
-      this.applyLighting();
+      this.applyLighting(0);
       this.checkPhaseChange(true);
     }
   }
 
   update(dt: number, playerPos: THREE.Vector3): void {
+    this.lastAnchorPos.copy(playerPos);
     if (this.eternalNightLocked) {
       this.timeOfDay = 0.9;
     } else {
@@ -261,19 +263,12 @@ export class DayNightSystem {
     }
     const targetBlend = this.primeShowdownActive ? 1 : 0;
     this.primeBlend += (targetBlend - this.primeBlend) * (1 - Math.exp(-2.2 * dt));
-    this.applyLighting();
+    this.applyLighting(dt);
     this.checkPhaseChange(false);
-
-    // Keep star dome centered around player so stars feel infinitely distant
-    if (this.starPoints.visible) {
-      this.starPoints.position.set(playerPos.x, 0, playerPos.z);
-    }
   }
 
   dispose(): void {
-    this.scene.remove(this.starPoints);
-    this.starGeo.dispose();
-    this.starMat.dispose();
+    this.skyDome.dispose();
   }
 
   private checkPhaseChange(forceEmit: boolean): void {
@@ -287,7 +282,7 @@ export class DayNightSystem {
     }
   }
 
-  private applyLighting(): void {
+  private applyLighting(dt = 0): void {
     const t = this.timeOfDay;
 
     // Locate surrounding keyframes
@@ -336,9 +331,46 @@ export class DayNightSystem {
     const starAlpha = prev.starAlpha + (next.starAlpha - prev.starAlpha) * alpha;
     this.nightIntensity = starAlpha;
 
+    if (this.weatherStormFactor > 0.01) {
+      this.tmpSky.lerp(this.stormHorizonColor, this.weatherStormFactor * 0.58);
+    }
     if (this.lightningFlash > 0.02) {
       this.tmpSky.lerp(new THREE.Color(0xd8f1ff), this.lightningFlash * 0.55);
     }
+
+    // Arc directional light across the sky FIRST so SkyDome solar disc & shadows stay 100% synced
+    const isDayArc = t >= 0.1 && t <= 0.72;
+    if (isDayArc) {
+      const dayProgress = (t - 0.1) / 0.62; // 0 (East) -> 0.5 (Zenith) -> 1 (West)
+      const angle = dayProgress * Math.PI;
+      const horiz = Math.cos(angle) * 68;
+      const elev = 28 + Math.sin(angle) * 48;
+      this.lightOffset.set(horiz, elev, 26 + Math.sin(angle) * 14);
+    } else {
+      const nightProgress = t > 0.72 ? (t - 0.72) / 0.38 : (t + 0.28) / 0.38;
+      const angle = Math.min(1, Math.max(0, nightProgress)) * Math.PI;
+      const horiz = Math.cos(angle) * 58;
+      const elev = 32 + Math.sin(angle) * 34;
+      this.lightOffset.set(-horiz, elev, -24);
+    }
+    this.tmpSunDir.copy(this.lightOffset).normalize();
+
+    // Derive Rayleigh zenith & mid-atmosphere hues matching the live horizon fog color
+    this.tmpZenith
+      .copy(this.tmpHemiSky)
+      .multiplyScalar(starAlpha > 0.5 ? 0.55 : 0.72)
+      .lerp(this.stormZenithColor, this.weatherStormFactor * 0.68);
+    this.tmpMidSky.copy(this.tmpSky).lerp(this.tmpZenith, 0.45);
+
+    this.skyDome.update(dt, this.lastAnchorPos, {
+      zenithColor: this.tmpZenith,
+      midColor: this.tmpMidSky,
+      horizonColor: this.tmpSky,
+      sunDir: this.tmpSunDir,
+      sunColor: this.tmpSun,
+      nightFactor: starAlpha,
+      stormFactor: this.weatherStormFactor,
+    });
 
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.copy(this.tmpSky);
@@ -354,30 +386,14 @@ export class DayNightSystem {
     this.hemiLight.groundColor.copy(this.tmpHemiGround);
     this.hemiLight.intensity = hemiInt;
 
+    // Sync global creature Rim Lighting with Sun/Moon tint & intensity
+    TextureFactory.getInstance().setRimLightFromSky(
+      this.tmpSun,
+      (1.0 - starAlpha * 0.45) * (0.7 + 0.3 * this.weatherSunDim),
+    );
+
     // Modulate procedural PMREM environment reflections naturally across day (~0.45) and night (~0.16)
     const baseEnv = 0.45 - starAlpha * 0.29 - this.primeBlend * 0.08;
     this.scene.environmentIntensity = Math.max(0.08, baseEnv * this.envIntensityScale);
-
-    // Star dome visibility & gentle opacity
-    this.starPoints.visible = starAlpha > 0.03;
-    if (this.starPoints.visible) {
-      this.starMat.opacity = starAlpha * 0.9;
-    }
-
-    // Arc directional light across the sky with generous distance so ±52 shadow frustum never clips tall ruins/trees
-    const isDayArc = t >= 0.1 && t <= 0.72;
-    if (isDayArc) {
-      const dayProgress = (t - 0.1) / 0.62; // 0 (East) -> 0.5 (Zenith) -> 1 (West)
-      const angle = dayProgress * Math.PI;
-      const horiz = Math.cos(angle) * 68;
-      const elev = 28 + Math.sin(angle) * 48;
-      this.lightOffset.set(horiz, elev, 26 + Math.sin(angle) * 14);
-    } else {
-      const nightProgress = t > 0.72 ? (t - 0.72) / 0.38 : (t + 0.28) / 0.38;
-      const angle = Math.min(1, Math.max(0, nightProgress)) * Math.PI;
-      const horiz = Math.cos(angle) * 58;
-      const elev = 32 + Math.sin(angle) * 34;
-      this.lightOffset.set(-horiz, elev, -24);
-    }
   }
 }

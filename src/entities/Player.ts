@@ -238,6 +238,33 @@ export class Player {
     return this.sockets[name];
   }
 
+  getRig(): PlayerRigParts {
+    return this.rig;
+  }
+
+  /** Explicitly toggles base human body parts (used by True Limb Swapping & 0/5 reset). */
+  setBasePartVisibility(vis: {
+    arms?: boolean;
+    head?: boolean;
+    legs?: boolean;
+    torso?: boolean;
+  }): void {
+    if (vis.arms !== undefined) {
+      this.rig.baseLeftArmVisual.visible = vis.arms;
+      this.rig.baseRightArmVisual.visible = vis.arms;
+    }
+    if (vis.head !== undefined) {
+      this.rig.baseHeadVisual.visible = vis.head;
+    }
+    if (vis.legs !== undefined) {
+      this.rig.baseLeftLegVisual.visible = vis.legs;
+      this.rig.baseRightLegVisual.visible = vis.legs;
+    }
+    if (vis.torso !== undefined) {
+      this.rig.baseTorsoVisual.visible = vis.torso;
+    }
+  }
+
   getCurrentBiome(): BiomeConfig {
     return this.currentBiome ?? getBiomeAt(this.position.x, this.position.z);
   }
@@ -816,6 +843,10 @@ export class Player {
     for (const key of Object.keys(this.sockets) as SocketName[]) {
       this.sockets[key].scale.setScalar(s);
     }
+    this.rig.armMutateLeft.scale.setScalar(s);
+    this.rig.armMutateRight.scale.setScalar(s);
+    this.rig.legMutateLeft.scale.setScalar(s);
+    this.rig.legMutateRight.scale.setScalar(s);
   }
 
   private updateProceduralAnimation(dt: number): void {

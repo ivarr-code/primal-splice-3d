@@ -103,6 +103,12 @@ export class WorldGenerator {
   private currentWetness = 0;
   private waterTick = 0;
 
+  // Shared Fresnel + sun-glint + shoreline-foam water shader uniforms (zero per-frame allocations)
+  private readonly waterSunDirU = { value: new THREE.Vector3(0.45, 0.72, 0.52).normalize() };
+  private readonly waterSunColorU = { value: new THREE.Color(0xfff4d4) };
+  private readonly waterHorizonColorU = { value: new THREE.Color(0xc8ecff) };
+  private readonly waterTimeU = { value: 0 };
+
   constructor(
     private readonly assets: AssetFactory,
     private readonly collisions: CollisionRegistry,
@@ -147,7 +153,15 @@ export class WorldGenerator {
     }
   }
 
+  /** Syncs water Fresnel reflections & solar specular glints with the live SkyDome & Sun/Moon. */
+  setSkyLighting(sunDir: THREE.Vector3, sunColor: THREE.Color, horizonColor: THREE.Color): void {
+    this.waterSunDirU.value.copy(sunDir).normalize();
+    this.waterSunColorU.value.copy(sunColor);
+    this.waterHorizonColorU.value.copy(horizonColor);
+  }
+
   update(dt: number, elapsed: number): void {
+    this.waterTimeU.value = elapsed;
     // Animate warm snow-biome campfires with organic flickering glow
     for (let i = 0; i < this.campfireFlames.length; i++) {
       const flame = this.campfireFlames[i];
@@ -329,13 +343,33 @@ export class WorldGenerator {
         vertColor.lerp(colorC.setHex(FROZEN_ICE_COLOR), iceMask * 0.72);
       }
 
-      // Lake & shallow river sandy/pebbled shoreline and visible riverbed tint
+      // Automatic steep-slope weathered cliff rock blending across hills, ridges & volcanic rims
+      if (slope > 0.34) {
+        const cliffFactor = smoothstep(0.34, 0.62, slope);
+        const cliffHex =
+          snowWeight > 0.45
+            ? 0x7a8fa6
+            : t23 > 0.45
+              ? 0x573f38
+              : 0x676d73;
+        vertColor.lerp(colorC.setHex(cliffHex), cliffFactor * 0.78);
+      }
+
+      // Lake & shallow river sandy/pebbled shoreline, wet dark edge margin, and visible riverbed tint
       const waterSigned = getFreshWaterSignedDistance(cx, cz);
       if (waterSigned < 4.8) {
         const bankMask = smoothstep(4.8, -0.6, waterSigned);
         const pebbleMix = smoothstep(0.35, 0.75, nVal) * smoothstep(0.4, -3.5, waterSigned);
         colorC.copy(riverSandColor).lerp(riverPebbleColor, pebbleMix * 0.65);
         vertColor.lerp(colorC, bankMask * 0.88);
+
+        // Damp darkened wet earth margin right along the water's edge (0..2.8u outside shoreline)
+        if (waterSigned > -0.3 && waterSigned < 2.8) {
+          const wetEdge = 1 - Math.abs(waterSigned - 0.8) / 2.0;
+          if (wetEdge > 0) {
+            vertColor.multiplyScalar(1 - wetEdge * 0.24);
+          }
+        }
       }
 
       // Outer ocean shoreline sand & submerged seabed tint
@@ -436,22 +470,25 @@ export class WorldGenerator {
     const texFactory = TextureFactory.getInstance();
     const oceanNormalTex = texFactory.createWaterNormalMap(1, 1);
 
-    const waterMat = texFactory.registerMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x1d8fb5,
-        flatShading: false,
-        normalMap: oceanNormalTex,
-        normalScale: new THREE.Vector2(0.58, 0.58),
-        roughness: 0.16,
-        metalness: 0.18,
-        envMapIntensity: 1.35,
-        transparent: true,
-        opacity: 0.9,
-      }),
-      null,
-      0,
-      oceanNormalTex,
-      0.58,
+    const waterMat = this.applyFresnelWaterShader(
+      texFactory.registerMaterial(
+        new THREE.MeshStandardMaterial({
+          color: 0x167fa6,
+          flatShading: false,
+          normalMap: oceanNormalTex,
+          normalScale: new THREE.Vector2(0.58, 0.58),
+          roughness: 0.14,
+          metalness: 0.18,
+          envMapIntensity: 1.35,
+          transparent: true,
+          opacity: 0.92,
+        }),
+        null,
+        0,
+        oceanNormalTex,
+        0.58,
+      ),
+      false,
     );
 
     const waterMesh = new THREE.Mesh(waterGeom, waterMat);
@@ -595,25 +632,28 @@ export class WorldGenerator {
     const texFactory = TextureFactory.getInstance();
     const freshNormalTex = texFactory.createWaterNormalMap(1, 1);
 
-    const material = texFactory.registerMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x24b8c8,
-        emissive: 0x0a3c48,
-        emissiveIntensity: 0.16,
-        flatShading: false,
-        normalMap: freshNormalTex,
-        normalScale: new THREE.Vector2(0.48, 0.48),
-        roughness: 0.11,
-        metalness: 0.22,
-        envMapIntensity: 1.45,
-        transparent: true,
-        opacity: 0.68,
-        depthWrite: false,
-      }),
-      null,
-      0,
-      freshNormalTex,
-      0.48,
+    const material = this.applyFresnelWaterShader(
+      texFactory.registerMaterial(
+        new THREE.MeshStandardMaterial({
+          color: 0x22b5c7,
+          emissive: 0x0a3c48,
+          emissiveIntensity: 0.14,
+          flatShading: false,
+          normalMap: freshNormalTex,
+          normalScale: new THREE.Vector2(0.48, 0.48),
+          roughness: 0.1,
+          metalness: 0.22,
+          envMapIntensity: 1.45,
+          transparent: true,
+          opacity: 0.68,
+          depthWrite: false,
+        }),
+        null,
+        0,
+        freshNormalTex,
+        0.48,
+      ),
+      true,
     );
 
     const mesh = new THREE.Mesh(geometry, material);
@@ -1488,6 +1528,70 @@ export class WorldGenerator {
       false,
       stoneMat,
     );
+  }
+
+  /**
+   * Injects lightweight Fresnel sky-reflection, shimmering sun/moon specular glints,
+   * and organic shoreline foam into Ocean & Freshwater materials (zero extra draw calls).
+   */
+  private applyFresnelWaterShader(
+    mat: THREE.MeshStandardMaterial,
+    isFresh: boolean,
+  ): THREE.MeshStandardMaterial {
+    const sunDirU = this.waterSunDirU;
+    const sunColU = this.waterSunColorU;
+    const horColU = this.waterHorizonColorU;
+    const timeU = this.waterTimeU;
+    const freshVal = isFresh ? 1.0 : 0.0;
+
+    mat.customProgramCacheKey = () => (isFresh ? 'primal_water_fresh_v1' : 'primal_water_ocean_v1');
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterSunDir = sunDirU;
+      shader.uniforms.uWaterSunColor = sunColU;
+      shader.uniforms.uWaterHorizonColor = horColU;
+      shader.uniforms.uWaterTime = timeU;
+      shader.uniforms.uWaterIsFresh = { value: freshVal };
+
+      shader.vertexShader =
+        'varying vec3 vWaterWorldPos;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        );
+
+      shader.fragmentShader =
+        `uniform vec3 uWaterSunDir;
+        uniform vec3 uWaterSunColor;
+        uniform vec3 uWaterHorizonColor;
+        uniform float uWaterTime;
+        uniform float uWaterIsFresh;
+        varying vec3 vWaterWorldPos;\n` +
+        shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          `#include <dithering_fragment>
+          {
+            vec3 wV = normalize(vViewPosition);
+            float wFresnel = pow(1.0 - clamp(dot(normal, wV), 0.0, 1.0), 3.0);
+            float reflMix = wFresnel * (uWaterIsFresh > 0.5 ? 0.56 : 0.68);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uWaterHorizonColor * 1.06, reflMix);
+            if (uWaterIsFresh > 0.5) {
+              gl_FragColor.a = mix(0.55, 0.92, wFresnel);
+            }
+            vec3 wSunView = normalize((viewMatrix * vec4(uWaterSunDir, 0.0)).xyz);
+            vec3 wHalf = normalize(wSunView + wV);
+            float glint = pow(max(dot(normal, wHalf), 0.0), 92.0);
+            float shimmer = 0.7 + 0.3 * sin(vWaterWorldPos.x * 1.35 + uWaterTime * 3.1) * cos(vWaterWorldPos.z * 1.25 - uWaterTime * 2.6);
+            gl_FragColor.rgb += uWaterSunColor * (glint * shimmer * 0.95);
+            if (uWaterIsFresh > 0.5) {
+              float foamWave = sin(vWaterWorldPos.x * 0.85 + vWaterWorldPos.z * 0.82 - uWaterTime * 2.0);
+              float bankFoam = smoothstep(0.76, 0.97, foamWave) * 0.14 * (1.0 - wFresnel * 0.45);
+              gl_FragColor.rgb += vec3(0.92, 0.98, 1.0) * bankFoam;
+            }
+          }`,
+        );
+    };
+    return mat;
   }
 
   private addInstancedBatch(

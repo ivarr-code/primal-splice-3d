@@ -4,7 +4,9 @@ import { EventBus, type GameSettings, type GraphicsMode } from './EventBus';
 import { InputManager, type CameraLookDelta, type MoveVector } from './InputManager';
 import { TextureFactory } from './TextureFactory';
 import { CollisionRegistry } from '../world/CollisionRegistry';
+import { FoliageSystem } from '../world/FoliageSystem';
 import { WorldGenerator } from '../world/WorldGenerator';
+import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
 import { EntityManager } from '../entities/EntityManager';
 import { Player } from '../entities/Player';
 import { AnimalAISystem } from '../systems/AnimalAISystem';
@@ -60,6 +62,7 @@ export class GameEngine {
   readonly cameraRig: CameraRig;
   readonly input: InputManager;
   readonly world: WorldGenerator;
+  readonly foliage: FoliageSystem;
   readonly entities: EntityManager;
   readonly animalAI: AnimalAISystem;
   readonly rivalAI: RivalAISystem;
@@ -89,6 +92,9 @@ export class GameEngine {
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
   private readonly isMobileDevice: boolean;
   private readonly sunOffset = new THREE.Vector3(38, 60, 30);
+  private readonly tmpWaterSunDir = new THREE.Vector3();
+  private readonly tmpWaterSunCol = new THREE.Color();
+  private readonly tmpWaterHorizonCol = new THREE.Color();
   private readonly shadowWorldUp = new THREE.Vector3(0, 1, 0);
   private readonly shadowFwd = new THREE.Vector3();
   private readonly shadowRight = new THREE.Vector3();
@@ -106,6 +112,8 @@ export class GameEngine {
   private timeScale = 1.0;
   private readonly perfDebugEnabled: boolean;
   private readonly testGhostEnabled: boolean;
+  private readonly testDnaIds: AnimalId[];
+  private readonly testStormEnabled: boolean;
   private testGhostTriggered = false;
   private readonly usedGhostIds = new Set<string>();
   private perfLogAccum = 0;
@@ -148,6 +156,15 @@ export class GameEngine {
     const urlParams = new URLSearchParams(window.location.search);
     this.perfDebugEnabled = urlParams.get('perf') === '1';
     this.testGhostEnabled = urlParams.get('testGhost') === '1';
+    this.testStormEnabled = urlParams.get('testStorm') === '1';
+    const rawTestDna = urlParams.get('testDna');
+    this.testDnaIds = rawTestDna
+      ? rawTestDna
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s): s is AnimalId => s in ANIMAL_BY_ID)
+          .slice(0, 5)
+      : [];
 
     // Optimized PBR renderer: disable heavy MSAA on mobile GPUs for steady 60 FPS on iOS & Android
     this.renderer = new THREE.WebGLRenderer({
@@ -201,9 +218,10 @@ export class GameEngine {
     this.dayNight = new DayNightSystem(this.scene, this.sunLight, this.hemiLight, this.events);
     this.vfx = new VfxSystem(this.scene);
 
-    // World, Player & Wildlife Ecosystem
+    // World, GPU Wind Foliage, Player & Wildlife Ecosystem
     this.world = new WorldGenerator(this.assets, this.collisions);
     this.world.build(this.scene);
+    this.foliage = new FoliageSystem(this.scene);
 
     this.player = new Player(this.assets, this.collisions, this.events);
     this.scene.add(this.player.mesh);
@@ -519,6 +537,7 @@ export class GameEngine {
     this.hud.dispose();
     this.input.dispose();
     this.entities.dispose();
+    this.foliage.dispose();
     this.world.dispose();
     this.assets.dispose();
     this.envRenderTarget.dispose();
@@ -600,6 +619,8 @@ export class GameEngine {
     this.cameraRig.setShakeEnabled(settings.cameraShake);
     this.vfx.setLowGraphics(isLow);
     this.weather.setGraphicsMode(mode);
+    this.dayNight.setGraphicsMode(mode);
+    this.foliage.setGraphicsMode(mode);
     this.mutationCutscene.setMode(settings.cutsceneMode);
     this.audio.setVolumes(settings.bgmVolume, settings.sfxVolume, settings.voiceVolume);
 
@@ -774,9 +795,14 @@ export class GameEngine {
     this.leaderboardPanel.hideLeaderboard();
 
     this.applyDailyChallengeModifiers(isDaily);
-    this.weather.resetForNewRun(this.dailyChallenge.hasModifier('extreme_storm'));
+    this.weather.resetForNewRun(
+      this.dailyChallenge.hasModifier('extreme_storm') || this.testStormEnabled,
+    );
     this.combat.setXpMultiplier(1.0);
     this.combat.respawnPlayer();
+    if (this.testDnaIds.length > 0) {
+      this.mutations.restoreFromIds(this.testDnaIds);
+    }
     this.entities.repopulateForWorldTier(1, this.player.position);
     this.dayNight.setPrimeShowdown(false);
     this.dayNight.setWorldTier(1);
@@ -1112,7 +1138,19 @@ export class GameEngine {
     if (this.mode === 'menu') {
       // Live orbiting 3D island background
       this.elapsedSeconds += dt;
+      this.dayNight.update(dt * 0.25, this.player.position);
+      this.dayNight.getSkyLighting(
+        this.tmpWaterSunDir,
+        this.tmpWaterSunCol,
+        this.tmpWaterHorizonCol,
+      );
+      this.world.setSkyLighting(
+        this.tmpWaterSunDir,
+        this.tmpWaterSunCol,
+        this.tmpWaterHorizonCol,
+      );
       this.world.update(dt, this.elapsedSeconds);
+      this.foliage.update(dt, this.player.position, false);
       this.entities.update(
         dt,
         this.player.position,
@@ -1255,10 +1293,26 @@ export class GameEngine {
         this.elapsedSeconds,
       );
       const wf = this.weather.getLightingFrame();
-      this.dayNight.setWeatherLighting(wf.fogMultiplier, wf.sunDimFactor, wf.lightningFlash);
+      this.dayNight.setWeatherLighting(
+        wf.fogMultiplier,
+        wf.sunDimFactor,
+        wf.lightningFlash,
+        this.weather.isStorm() ? 1.0 : 0.0,
+      );
       this.dayNight.update(simDt, this.player.position);
       this.dayNight.getLightOffset(this.sunOffset);
+      this.dayNight.getSkyLighting(
+        this.tmpWaterSunDir,
+        this.tmpWaterSunCol,
+        this.tmpWaterHorizonCol,
+      );
+      this.world.setSkyLighting(
+        this.tmpWaterSunDir,
+        this.tmpWaterSunCol,
+        this.tmpWaterHorizonCol,
+      );
       this.world.setWetness(wf.wetness);
+      this.foliage.update(simDt, this.player.position, this.weather.isStorm());
 
       this.input.getMoveVector(this.moveBuffer);
       if (this.mode === 'playing') {

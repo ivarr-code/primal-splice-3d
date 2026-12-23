@@ -18,6 +18,21 @@ export interface PlayerRigParts {
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  // Separated base human visual groups (hidden cleanly on True Limb Swapping!)
+  baseHeadVisual: THREE.Group;
+  baseTorsoVisual: THREE.Group;
+  baseLeftArmVisual: THREE.Group;
+  baseRightArmVisual: THREE.Group;
+  baseLeftLegVisual: THREE.Group;
+  baseRightLegVisual: THREE.Group;
+  // Direct bone-mounted mutation containers (move 1:1 with pivots -> zero double limbs!)
+  armMutateLeft: THREE.Group;
+  armMutateRight: THREE.Group;
+  legMutateLeft: THREE.Group;
+  legMutateRight: THREE.Group;
+  torsoMaterial: THREE.MeshStandardMaterial;
+  defaultTorsoColor: number;
+  contactShadow: THREE.Mesh;
   sockets: Record<SocketName, THREE.Group>;
   materials: THREE.MeshStandardMaterial[];
 }
@@ -32,6 +47,7 @@ export interface AnimalRigParts {
   tailPivot?: THREE.Object3D;
   claws?: [THREE.Object3D, THREE.Object3D];
   nightEyes?: THREE.Mesh;
+  contactShadow: THREE.Mesh;
   hpBarGroup: THREE.Group;
   hpBarTrail: THREE.Mesh;
   hpBarFill: THREE.Mesh;
@@ -244,6 +260,8 @@ export class AssetFactory {
   private readonly hpBgMat: THREE.MeshBasicMaterial;
   private readonly hpTrailMat: THREE.MeshBasicMaterial;
   private readonly hpFillMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowGeo: THREE.PlaneGeometry;
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
   private readonly orbCrystalGeo: THREE.OctahedronGeometry;
   private readonly orbRingGeo: THREE.TorusGeometry;
   private readonly orbBeaconGeo: THREE.CylinderGeometry;
@@ -390,6 +408,18 @@ export class AssetFactory {
       side: THREE.DoubleSide,
     });
 
+    // Shared grounded Contact Shadow plane + radial texture reused under Player, Rivals & Animals
+    this.contactShadowGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    this.contactShadowGeo.rotateX(-Math.PI / 2);
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
+      map: texFactory.getContactShadowTexture(),
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+
     this.orbCrystalGeo = new THREE.OctahedronGeometry(0.36, 0);
     this.orbRingGeo = new THREE.TorusGeometry(0.58, 0.045, 6, 16);
     this.orbRingGeo.rotateX(Math.PI / 2);
@@ -409,6 +439,8 @@ export class AssetFactory {
       this.hpBgMat,
       this.hpTrailMat,
       this.hpFillMat,
+      this.contactShadowGeo,
+      this.contactShadowMat,
       this.orbCrystalGeo,
       this.orbRingGeo,
       this.orbBeaconGeo,
@@ -472,55 +504,67 @@ export class AssetFactory {
     roughness = 0.78,
     metalness = 0.05,
     bumpScale = 0.08,
+    withRimLight = true,
   ): THREE.MeshStandardMaterial {
     const texFactory = TextureFactory.getInstance();
+    let mat: THREE.MeshStandardMaterial;
     if (!surface) {
-      return new THREE.MeshStandardMaterial({
+      mat = new THREE.MeshStandardMaterial({
         color,
         flatShading: false,
         roughness,
         metalness,
       });
-    }
-    const set = texFactory.getSurfaceSet(surface);
-    return texFactory.registerMaterial(
-      new THREE.MeshStandardMaterial({
-        color,
-        flatShading: false,
-        map: set.map,
-        bumpMap: set.bumpMap,
+    } else {
+      const set = texFactory.getSurfaceSet(surface);
+      mat = texFactory.registerMaterial(
+        new THREE.MeshStandardMaterial({
+          color,
+          flatShading: false,
+          map: set.map,
+          bumpMap: set.bumpMap,
+          bumpScale,
+          roughnessMap: set.roughnessMap,
+          roughness,
+          metalness,
+        }),
+        set.bumpMap,
         bumpScale,
-        roughnessMap: set.roughnessMap,
-        roughness,
-        metalness,
-      }),
-      set.bumpMap,
-      bumpScale,
-    );
+      );
+    }
+    return withRimLight ? texFactory.applyCreatureRimLighting(mat) : mat;
   }
 
   /**
    * Builds a smooth organic semi-realistic human hunter rig with feet resting at y = 0,
-   * facing +Z, tapered capsule limbs/torso, proportional sculpted head, and 5 mutation sockets.
+   * separated animation pivots vs base visual meshes (enabling True Limb Swapping with zero double limbs),
+   * grounded contact shadow, and 5 mutation sockets.
    */
   createBaseHumanRig(): PlayerRigParts {
     const root = new THREE.Group();
     root.name = 'player_root';
 
+    const contactShadow = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMat);
+    contactShadow.position.set(0, 0.04, 0);
+    contactShadow.scale.set(1.38, 1, 1.38);
+    contactShadow.renderOrder = 2;
+    root.add(contactShadow);
+
     const bodyPivot = new THREE.Group();
     bodyPivot.name = 'body_pivot';
     root.add(bodyPivot);
 
+    const defaultTorsoColor = 0x287c72;
     const skinMat = this.createOrganicMaterial(0xebb891, 'cloth', 0.68, 0.02, 0.03);
     const hairMat = this.createOrganicMaterial(0x36241c, 'fur', 0.86, 0.04, 0.09);
-    const tunicMat = this.createOrganicMaterial(0x287c72, 'cloth', 0.82, 0.03, 0.08);
+    const tunicMat = this.createOrganicMaterial(defaultTorsoColor, 'cloth', 0.82, 0.03, 0.08);
     const vestAccentMat = this.createOrganicMaterial(0xcf913c, 'hide', 0.56, 0.14, 0.07);
     const pantsMat = this.createOrganicMaterial(0x3c4756, 'cloth', 0.86, 0.03, 0.08);
     const bootMat = this.createOrganicMaterial(0x4b3122, 'hide', 0.72, 0.06, 0.1);
-    const eyeMat = this.createOrganicMaterial(0x14191f, null, 0.18, 0.15, 0);
+    const eyeMat = this.createOrganicMaterial(0x14191f, null, 0.18, 0.15, 0, false);
 
     // Sculpted organic pelvis / hips (y = 0.78)
-    const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.16, 6, 12), pantsMat);
+    const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.16, 4, 8), pantsMat);
     pelvis.rotation.z = Math.PI / 2;
     pelvis.scale.set(0.82, 1.0, 0.88);
     pelvis.position.set(0, 0.78, 0);
@@ -528,158 +572,183 @@ export class AssetFactory {
     pelvis.receiveShadow = true;
     bodyPivot.add(pelvis);
 
-    // Torso group attached above pelvis (y = 0.88)
+    // Torso pivot attached above pelvis (y = 0.88)
     const torsoGroup = new THREE.Group();
     torsoGroup.position.set(0, 0.88, 0);
     bodyPivot.add(torsoGroup);
 
-    // Tapered athletic organic torso (broader chest tapering cleanly to waist)
-    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.21, 0.58, 14), tunicMat);
+    const baseTorsoVisual = new THREE.Group();
+    baseTorsoVisual.name = 'base_torso_visual';
+    torsoGroup.add(baseTorsoVisual);
+
+    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.21, 0.58, 10), tunicMat);
     chest.scale.set(1.06, 1.0, 0.68);
     chest.position.set(0, 0.31, 0);
     chest.castShadow = true;
     chest.receiveShadow = true;
-    torsoGroup.add(chest);
+    baseTorsoVisual.add(chest);
 
-    // Rounded upper ribcage / shoulder dome
-    const upperChest = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 10), tunicMat);
+    const upperChest = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8), tunicMat);
     upperChest.scale.set(1.12, 0.56, 0.7);
     upperChest.position.set(0, 0.54, 0);
     upperChest.castShadow = true;
-    torsoGroup.add(upperChest);
+    baseTorsoVisual.add(upperChest);
 
-    // Sculpted leather belt & metallic buckle
-    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.055, 8, 18), bootMat);
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.055, 6, 14), bootMat);
     belt.rotation.x = Math.PI / 2;
     belt.scale.set(1.04, 0.76, 1.0);
     belt.position.set(0, 0.04, 0);
     belt.castShadow = true;
-    torsoGroup.add(belt);
+    baseTorsoVisual.add(belt);
 
-    const buckle = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.04, 4, 8), vestAccentMat);
+    const buckle = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.04, 3, 6), vestAccentMat);
     buckle.rotation.z = Math.PI / 2;
     buckle.position.set(0, 0.04, 0.175);
-    torsoGroup.add(buckle);
+    baseTorsoVisual.add(buckle);
 
-    // Smooth collar & subtle neck cylinder
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.042, 8, 16), vestAccentMat);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.042, 6, 12), vestAccentMat);
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, 0.63, 0.01);
-    torsoGroup.add(collar);
+    baseTorsoVisual.add(collar);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.14, 10), skinMat);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.14, 8), skinMat);
     neck.position.set(0, 0.67, 0);
     neck.castShadow = true;
-    torsoGroup.add(neck);
+    baseTorsoVisual.add(neck);
 
-    // Proportional organic head group attached at neck (y = 0.68 relative to torso)
+    // Proportional organic head pivot attached at neck (y = 0.68 relative to torso)
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.68, 0);
     torsoGroup.add(headGroup);
 
-    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.215, 16, 14), skinMat);
+    const baseHeadVisual = new THREE.Group();
+    baseHeadVisual.name = 'base_head_visual';
+    headGroup.add(baseHeadVisual);
+
+    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.215, 12, 10), skinMat);
     headMesh.scale.set(0.92, 1.08, 0.96);
     headMesh.position.set(0, 0.23, 0);
     headMesh.castShadow = true;
     headMesh.receiveShadow = true;
-    headGroup.add(headMesh);
+    baseHeadVisual.add(headMesh);
 
-    // Subtle organic jaw/chin contour & nose
-    const jawMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), skinMat);
+    const jawMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), skinMat);
     jawMesh.scale.set(0.9, 0.85, 0.92);
     jawMesh.position.set(0, 0.12, 0.05);
-    headGroup.add(jawMesh);
+    baseHeadVisual.add(jawMesh);
 
-    const noseMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.03, 4, 6), skinMat);
+    const noseMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.03, 3, 6), skinMat);
     noseMesh.rotation.x = 0.35;
     noseMesh.position.set(0, 0.21, 0.205);
-    headGroup.add(noseMesh);
+    baseHeadVisual.add(noseMesh);
 
-    // Layered smooth hair crown
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.23, 14, 12), hairMat);
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.23, 10, 8), hairMat);
     hairCap.scale.set(0.96, 0.72, 1.02);
     hairCap.position.set(0, 0.31, -0.025);
     hairCap.castShadow = true;
-    headGroup.add(hairCap);
+    baseHeadVisual.add(hairCap);
 
-    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), hairMat);
+    const hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), hairMat);
     hairBack.scale.set(1.0, 0.92, 0.76);
     hairBack.position.set(0, 0.21, -0.1);
-    headGroup.add(hairBack);
+    baseHeadVisual.add(hairBack);
 
-    // Glossy organic eyes on +Z face
-    const eyeGeo = new THREE.SphereGeometry(0.028, 8, 8);
+    const eyeGeo = new THREE.SphereGeometry(0.028, 6, 6);
     const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
     leftEye.position.set(-0.072, 0.24, 0.185);
     const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
     rightEye.position.set(0.072, 0.24, 0.185);
-    headGroup.add(leftEye, rightEye);
+    baseHeadVisual.add(leftEye, rightEye);
 
-    // Organic capsule arms with smoothly integrated shoulders & hands
-    const createArm = (side: -1 | 1): THREE.Group => {
+    // Separated Arm Pivots + Base Human Visuals + Direct Bone Mutation Containers
+    const createArm = (
+      side: -1 | 1,
+    ): { pivot: THREE.Group; baseVisual: THREE.Group; mutateMount: THREE.Group } => {
       const pivot = new THREE.Group();
       pivot.position.set(side * 0.315, 0.54, 0);
 
-      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.092, 12, 10), tunicMat);
+      const baseVisual = new THREE.Group();
+      baseVisual.name = side < 0 ? 'base_left_arm_visual' : 'base_right_arm_visual';
+      pivot.add(baseVisual);
+
+      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 6), tunicMat);
       shoulder.scale.set(0.92, 1.04, 0.94);
       shoulder.castShadow = true;
-      pivot.add(shoulder);
+      baseVisual.add(shoulder);
 
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 6, 10), tunicMat);
+      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 4, 8), tunicMat);
       upper.position.set(side * 0.015, -0.15, 0);
       upper.castShadow = true;
-      pivot.add(upper);
+      baseVisual.add(upper);
 
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.2, 6, 10), skinMat);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.2, 4, 8), skinMat);
       forearm.position.set(side * 0.02, -0.42, 0.015);
       forearm.castShadow = true;
-      pivot.add(forearm);
+      baseVisual.add(forearm);
 
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 8), skinMat);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 6), skinMat);
       hand.scale.set(0.9, 1.1, 0.95);
       hand.position.set(side * 0.02, -0.57, 0.025);
       hand.castShadow = true;
-      pivot.add(hand);
+      baseVisual.add(hand);
 
-      return pivot;
+      const mutateMount = new THREE.Group();
+      mutateMount.name = side < 0 ? 'arm_mutate_left' : 'arm_mutate_right';
+      pivot.add(mutateMount);
+
+      return { pivot, baseVisual, mutateMount };
     };
 
-    const leftArmPivot = createArm(-1);
-    const rightArmPivot = createArm(1);
+    const leftArmBuilt = createArm(-1);
+    const rightArmBuilt = createArm(1);
+    const leftArmPivot = leftArmBuilt.pivot;
+    const rightArmPivot = rightArmBuilt.pivot;
     torsoGroup.add(leftArmPivot, rightArmPivot);
 
-    // Organic capsule legs with rounded boots resting cleanly at y = 0
-    const createLeg = (side: -1 | 1): THREE.Group => {
+    // Separated Leg Pivots + Base Human Visuals + Direct Bone Mutation Containers
+    const createLeg = (
+      side: -1 | 1,
+    ): { pivot: THREE.Group; baseVisual: THREE.Group; mutateMount: THREE.Group } => {
       const pivot = new THREE.Group();
       pivot.position.set(side * 0.145, 0.72, 0);
 
-      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.098, 0.26, 6, 12), pantsMat);
+      const baseVisual = new THREE.Group();
+      baseVisual.name = side < 0 ? 'base_left_leg_visual' : 'base_right_leg_visual';
+      pivot.add(baseVisual);
+
+      const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.098, 0.26, 4, 8), pantsMat);
       thigh.position.set(0, -0.21, 0);
       thigh.castShadow = true;
       thigh.receiveShadow = true;
-      pivot.add(thigh);
+      baseVisual.add(thigh);
 
-      const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.22, 6, 12), bootMat);
+      const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.22, 4, 8), bootMat);
       calf.position.set(0, -0.52, 0);
       calf.castShadow = true;
       calf.receiveShadow = true;
-      pivot.add(calf);
+      baseVisual.add(calf);
 
-      const bootFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.13, 6, 10), bootMat);
+      const bootFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.13, 4, 8), bootMat);
       bootFoot.rotation.x = Math.PI / 2;
       bootFoot.position.set(0, -0.655, 0.055);
       bootFoot.castShadow = true;
       bootFoot.receiveShadow = true;
-      pivot.add(bootFoot);
+      baseVisual.add(bootFoot);
 
-      return pivot;
+      const mutateMount = new THREE.Group();
+      mutateMount.name = side < 0 ? 'leg_mutate_left' : 'leg_mutate_right';
+      pivot.add(mutateMount);
+
+      return { pivot, baseVisual, mutateMount };
     };
 
-    const leftLegPivot = createLeg(-1);
-    const rightLegPivot = createLeg(1);
+    const leftLegBuilt = createLeg(-1);
+    const rightLegBuilt = createLeg(1);
+    const leftLegPivot = leftLegBuilt.pivot;
+    const rightLegPivot = rightLegBuilt.pivot;
     bodyPivot.add(leftLegPivot, rightLegPivot);
 
-    // 5 Empty Mutation Sockets (identical positions so all 20 species + anti-clipping stay exact)
+    // 5 Empty Mutation Sockets
     const socketHead = new THREE.Group();
     socketHead.name = 'socket_head';
     socketHead.position.set(0, 0.42, 0);
@@ -714,6 +783,19 @@ export class AssetFactory {
       rightArmPivot,
       leftLegPivot,
       rightLegPivot,
+      baseHeadVisual,
+      baseTorsoVisual,
+      baseLeftArmVisual: leftArmBuilt.baseVisual,
+      baseRightArmVisual: rightArmBuilt.baseVisual,
+      baseLeftLegVisual: leftLegBuilt.baseVisual,
+      baseRightLegVisual: rightLegBuilt.baseVisual,
+      armMutateLeft: leftArmBuilt.mutateMount,
+      armMutateRight: rightArmBuilt.mutateMount,
+      legMutateLeft: leftLegBuilt.mutateMount,
+      legMutateRight: rightLegBuilt.mutateMount,
+      torsoMaterial: tunicMat,
+      defaultTorsoColor,
+      contactShadow,
       sockets: {
         socket_head: socketHead,
         socket_back: socketBack,
@@ -760,19 +842,21 @@ export class AssetFactory {
     const texFactory = TextureFactory.getInstance();
     const surfaceSet = texFactory.getSurfaceSet(profile.surface);
 
-    const material = texFactory.registerMaterial(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        flatShading: false,
-        map: surfaceSet.map,
-        bumpMap: surfaceSet.bumpMap,
-        bumpScale: profile.bumpScale,
-        roughnessMap: surfaceSet.roughnessMap,
-        roughness: profile.roughness,
-        metalness: profile.metalness,
-      }),
-      surfaceSet.bumpMap,
-      profile.bumpScale,
+    const material = texFactory.applyCreatureRimLighting(
+      texFactory.registerMaterial(
+        new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          flatShading: false,
+          map: surfaceSet.map,
+          bumpMap: surfaceSet.bumpMap,
+          bumpScale: profile.bumpScale,
+          roughnessMap: surfaceSet.roughnessMap,
+          roughness: profile.roughness,
+          metalness: profile.metalness,
+        }),
+        surfaceSet.bumpMap,
+        profile.bumpScale,
+      ),
     );
     this.animalMatCache.set(animal.id, material);
     return material;
@@ -800,6 +884,15 @@ export class AssetFactory {
 
     const root = new THREE.Group();
     root.name = `animal_${animal.id}`;
+
+    // Grounded Contact Shadow plane under each creature (hidden automatically for high fliers/culled)
+    const contactShadow = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMat);
+    const shadowRad = Math.max(0.95, animal.collisionRadius * 2.15);
+    contactShadow.position.set(0, Math.max(0.03, 0.04 - animal.hoverHeight), 0);
+    contactShadow.scale.set(shadowRad, 1, shadowRad * 1.15);
+    contactShadow.visible = animal.hoverHeight < 0.8;
+    contactShadow.renderOrder = 2;
+    root.add(contactShadow);
 
     const bodyGroup = new THREE.Group();
     if (animal.bossScale && animal.bossScale !== 1) {
@@ -937,6 +1030,7 @@ export class AssetFactory {
       tailPivot,
       claws,
       nightEyes,
+      contactShadow,
       hpBarGroup,
       hpBarTrail,
       hpBarFill,

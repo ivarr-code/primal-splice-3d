@@ -124,9 +124,16 @@ export class TextureFactory {
 
   private readonly sets = new Map<PbrSurfaceKind, PbrTextureSet>();
   private waterNormalCanvas: HTMLCanvasElement | null = null;
+  private contactShadowTex: THREE.CanvasTexture | null = null;
   private readonly allTextures: THREE.CanvasTexture[] = [];
   private readonly registeredMaterials = new Map<THREE.MeshStandardMaterial, RegisteredMaterialEntry>();
   private graphicsMode: GraphicsMode = 'normal';
+
+  // Global shared Rim Lighting uniforms (updated once/frame by DayNightSystem — zero per-material loops!)
+  readonly rimColorUniform = { value: new THREE.Color(0xfff1d6) };
+  readonly rimIntensityUniform = { value: 0.34 };
+  private rimBaseIntensity = 0.34;
+  private rimDayScale = 1.0;
 
   private constructor() {}
 
@@ -195,9 +202,69 @@ export class TextureFactory {
     this.registeredMaterials.delete(mat);
   }
 
-  /** Live-updates anisotropy and bumpMap toggles across all PBR materials with zero reload. */
+  /**
+   * Injects lightweight Fresnel Rim Lighting into any creature MeshStandardMaterial
+   * using shared global uniforms (active on High/Normal, zeroed on Low — zero extra passes).
+   */
+  applyCreatureRimLighting(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    const rimColorU = this.rimColorUniform;
+    const rimIntensityU = this.rimIntensityUniform;
+    mat.customProgramCacheKey = () => 'primal_creature_rim_v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRimColor = rimColorU;
+      shader.uniforms.uRimIntensity = rimIntensityU;
+      shader.fragmentShader =
+        'uniform vec3 uRimColor;\nuniform float uRimIntensity;\n' +
+        shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          `#include <dithering_fragment>
+          if (uRimIntensity > 0.001) {
+            vec3 rimV = normalize(vViewPosition);
+            float rimFresnel = pow(1.0 - clamp(dot(normal, rimV), 0.0, 1.0), 3.0);
+            float rimUp = smoothstep(-0.35, 0.78, normal.y);
+            gl_FragColor.rgb += uRimColor * (rimFresnel * (0.42 + 0.58 * rimUp) * uRimIntensity);
+          }`,
+        );
+    };
+    return mat;
+  }
+
+  /** Syncs global creature rim light tint & strength with the live Sun/Moon cycle. */
+  setRimLightFromSky(color: THREE.Color, dayScale: number): void {
+    this.rimColorUniform.value.copy(color);
+    this.rimDayScale = Math.max(0.25, Math.min(1.25, dayScale));
+    this.rimIntensityUniform.value = this.rimBaseIntensity * this.rimDayScale;
+  }
+
+  /** Returns a single shared soft radial contact-shadow texture reused under Player & Animals. */
+  getContactShadowTexture(): THREE.CanvasTexture {
+    if (this.contactShadowTex) return this.contactShadowTex;
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 31);
+      g.addColorStop(0, 'rgba(6, 12, 18, 0.72)');
+      g.addColorStop(0.55, 'rgba(6, 12, 18, 0.34)');
+      g.addColorStop(1, 'rgba(6, 12, 18, 0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.contactShadowTex = tex;
+    this.allTextures.push(tex);
+    return tex;
+  }
+
+  /** Live-updates anisotropy, bumpMap toggles, and rim-lighting across all PBR materials. */
   setGraphicsMode(mode: GraphicsMode): void {
     this.graphicsMode = mode;
+    this.rimBaseIntensity = mode === 'high' ? 0.42 : mode === 'normal' ? 0.3 : 0.0;
+    this.rimIntensityUniform.value = this.rimBaseIntensity * this.rimDayScale;
     const targetAniso = this.getTargetAnisotropy();
 
     for (let i = 0; i < this.allTextures.length; i++) {
@@ -221,6 +288,7 @@ export class TextureFactory {
     this.sets.clear();
     this.registeredMaterials.clear();
     this.waterNormalCanvas = null;
+    this.contactShadowTex = null;
     TextureFactory.instance = null;
   }
 
@@ -382,20 +450,20 @@ export class TextureFactory {
         );
 
       case 'bark':
-        // Vertical fibrous tree bark with deep ridges
+        // Vertical fibrous tree bark with sharper deep ridges & micro-grain
         return this.createTripletCanvases(256, (u, v) => {
           const warp = tileFbm(u, v, 4, 2, 503) * 0.12;
           const ridge = tileNoise(u + warp, v * 0.25, 24, 521);
           const groove = Math.sin((u * 14 + warp * 8) * Math.PI * 2) * 0.5 + 0.5;
-          const fine = tileNoise(u, v, 48, 547);
-          const h = ridge * 0.45 + groove * 0.4 + fine * 0.15;
-          const base = 188 + h * 65;
+          const fine = tileNoise(u, v, 56, 547);
+          const h = Math.max(0, Math.min(1, ridge * 0.42 + groove * 0.42 + fine * 0.16));
+          const base = 172 + h * 80;
           return {
-            r: base + 6,
+            r: base + 8,
             g: base,
-            b: base - 8,
+            b: base - 10,
             bump: h,
-            rough: 0.8 + (1 - h) * 0.18,
+            rough: 0.78 + (1 - h) * 0.2,
           };
         });
 
@@ -417,53 +485,53 @@ export class TextureFactory {
         });
 
       case 'stone':
-        // Cracked mossy stone for rocks, ruins & river cobbles
+        // Cracked mossy weathered stone for rocks, cliffs, ruins & river cobbles
         return this.createTripletCanvases(256, (u, v) => {
           const w = tileWorley(u, v, 7, 701);
           const fbm = tileFbm(u, v, 8, 3, 733);
-          const fine = tileNoise(u, v, 40, 757);
-          const crack = w.edge < 0.085 ? (0.085 - w.edge) / 0.085 : 0;
-          const h = Math.max(0, Math.min(1, fbm * 0.62 + fine * 0.28 + 0.1 - crack * 0.55));
-          const base = 198 + h * 54 - crack * 38;
+          const fine = tileNoise(u, v, 48, 757);
+          const crack = w.edge < 0.09 ? (0.09 - w.edge) / 0.09 : 0;
+          const h = Math.max(0, Math.min(1, fbm * 0.58 + fine * 0.3 + 0.12 - crack * 0.62));
+          const base = 184 + h * 68 - crack * 46;
           return {
             r: base,
-            g: base + (fbm > 0.65 ? 5 : 0),
+            g: base + (fbm > 0.62 ? 6 : 0),
             b: base - 2,
             bump: h,
-            rough: 0.7 + (1 - h) * 0.24,
+            rough: 0.66 + (1 - h) * 0.28,
           };
         });
 
       case 'fur':
-        // Fine directional mammalian fur strands
+        // Crisp directional mammalian fur strands with soft undercoat depth
         return this.createTripletCanvases(256, (u, v) => {
-          const strand = tileNoise(u * 2.0, v * 0.35, 36, 809);
+          const strand = tileNoise(u * 2.4, v * 0.32, 42, 809);
           const under = tileFbm(u, v, 10, 2, 827);
-          const h = strand * 0.68 + under * 0.32;
-          const base = 216 + h * 38;
+          const h = strand * 0.72 + under * 0.28;
+          const base = 204 + h * 50;
           return {
-            r: base + 2,
+            r: base + 3,
             g: base,
-            b: base - 2,
+            b: base - 3,
             bump: h,
-            rough: 0.8 + (1 - h) * 0.16,
+            rough: 0.76 + (1 - h) * 0.2,
           };
         });
 
       case 'tiger':
-        // Directional fur + crisp organic dark stripe modulation
+        // Directional fur + sharper organic dark feline stripes
         return this.createTripletCanvases(256, (u, v) => {
-          const warp = tileFbm(u, v, 4, 2, 907) * 0.22;
+          const warp = tileFbm(u, v, 4, 2, 907) * 0.24;
           const wave = Math.sin((u * 6 + warp * 5) * Math.PI * 2);
-          const stripeMask = wave > 0.52 ? (wave - 0.52) / 0.48 : 0;
-          const fur = tileNoise(u * 2.0, v * 0.4, 36, 929);
-          const shade = 224 + fur * 30 - stripeMask * 72;
+          const stripeMask = wave > 0.48 ? (wave - 0.48) / 0.52 : 0;
+          const fur = tileNoise(u * 2.2, v * 0.38, 42, 929);
+          const shade = 216 + fur * 38 - stripeMask * 92;
           return {
             r: shade,
             g: shade * 0.99,
-            b: shade * 0.97,
+            b: shade * 0.96,
             bump: fur * 0.75 + (1 - stripeMask) * 0.25,
-            rough: 0.76 + (1 - fur) * 0.18,
+            rough: 0.74 + (1 - fur) * 0.2,
           };
         });
 

@@ -553,7 +553,7 @@ export class MutationSystem {
   private applyEvaluation(spawnVfx: boolean, catalyst: AnimalData | null = null): void {
     const { stats, synergies, powerScore, visualScale, cameraScale, skillSlots } = this.currentEval;
 
-    const animHandles = this.rigBuilder.rebuild(this.player.sockets, this.activeDNA);
+    const animHandles = this.rigBuilder.rebuildRig(this.player.getRig(), this.activeDNA);
     this.player.setChimeraRig(animHandles, visualScale);
     this.player.setAttackStyle(this.resolveDominantAttackStyle());
     this.player.applyComputedStats(stats);
