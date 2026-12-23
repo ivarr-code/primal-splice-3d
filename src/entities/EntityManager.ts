@@ -6,7 +6,7 @@ import {
   type AnimalId,
   type BossId,
 } from '../data/animals';
-import { PLAYABLE_RADIUS, SPAWN_CLEAR_RADIUS } from '../data/biomes';
+import { isInSnowBiome, PLAYABLE_RADIUS, SPAWN_CLEAR_RADIUS } from '../data/biomes';
 import type { AssetFactory } from '../core/AssetFactory';
 import type { EventBus } from '../core/EventBus';
 import type { CollisionRegistry } from '../world/CollisionRegistry';
@@ -163,6 +163,7 @@ export class EntityManager {
   private readonly bossRespawnTimers = new Map<BossId, number>();
   private activeRival: RivalChimera | null = null;
   private worldTier = 1;
+  private extraEnemyHpMultiplier = 1.0;
 
   private respawnCheckTimer = 0;
 
@@ -199,6 +200,11 @@ export class EntityManager {
 
   setWorldTier(worldTier: number): void {
     this.worldTier = Math.max(1, Math.floor(worldTier));
+  }
+
+  /** Used by Daily Challenge "Mangsa Tangguh" (1.4x enemy HP). */
+  setExtraEnemyHpMultiplier(mult: number): void {
+    this.extraEnemyHpMultiplier = Math.max(1.0, mult);
   }
 
   /** Resets wildlife & bosses for a higher World Tier Endless Loop with scaled stats. */
@@ -263,6 +269,11 @@ export class EntityManager {
     }
 
     const rival = new RivalChimera(level, worldTier, spawnX, spawnZ, this.assets);
+    if (this.extraEnemyHpMultiplier > 1.01) {
+      const scaledMax = Math.round(rival.maxHp * this.extraEnemyHpMultiplier);
+      (rival as { maxHp: number }).maxHp = scaledMax;
+      rival.hp = scaledMax;
+    }
     this.activeRival = rival;
     this.root.add(rival.mesh);
     this.spawnImpactParticles(
@@ -387,6 +398,71 @@ export class EntityManager {
     }
 
     return best;
+  }
+
+  /** Spawns a rectangular ground-hugging charge lane telegraph for Frost Mammoth's Tusk Charge. */
+  spawnChargePathTelegraph(
+    originX: number,
+    originZ: number,
+    dirX: number,
+    dirZ: number,
+    length: number,
+    width: number,
+    duration: number,
+    color: number,
+    onDetonate?: () => void,
+  ): AoeTelegraphEffect {
+    const midX = originX + dirX * (length * 0.5);
+    const midZ = originZ + dirZ * (length * 0.5);
+    const baseY = getHeight(midX, midZ);
+    const yaw = Math.atan2(dirX, dirZ);
+
+    const group = new THREE.Group();
+    group.position.set(midX, baseY + 0.22, midZ);
+    group.rotation.y = yaw;
+
+    const ringGeo = new THREE.PlaneGeometry(width, length);
+    ringGeo.rotateX(-Math.PI / 2);
+    const fillGeo = new THREE.PlaneGeometry(width * 0.86, length);
+    fillGeo.rotateX(-Math.PI / 2);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      wireframe: true,
+    });
+    const fillMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+    fillMesh.scale.set(1, 1, 0.12);
+    group.add(ringMesh, fillMesh);
+    this.root.add(group);
+
+    const fx: AoeTelegraphEffect = {
+      group,
+      ringMesh,
+      fillMesh,
+      ringGeo,
+      fillGeo,
+      ringMat,
+      fillMat,
+      age: 0,
+      duration,
+      cancelled: false,
+      onDetonate,
+    };
+    this.telegraphs.push(fx);
+    return fx;
   }
 
   /** Spawns a ground-hugging expanding AoE telegraph ring (for Boss Ground Slam / Venom Nova or Quake Stomp). */
@@ -785,7 +861,12 @@ export class EntityManager {
           this.bossRespawnTimers.delete(bossId);
           this.events.emit('hud:toast', {
             message: `⚠ Boss ${bossData.name} muncul kembali di Zona ${bossData.biomeZone}!`,
-            accentColor: bossId === 'boss_emperor_scorpion' ? '#c026d3' : '#f97316',
+            accentColor:
+              bossId === 'boss_emperor_scorpion'
+                ? '#c026d3'
+                : bossId === 'boss_frost_mammoth'
+                  ? '#38bdf8'
+                  : '#f97316',
           });
         } else {
           this.bossRespawnTimers.set(bossId, 3);
@@ -955,7 +1036,14 @@ export class EntityManager {
       let x = 0;
       let z = 0;
 
-      if (habitat === 'water' || habitat === 'shore') {
+      if (habitat === 'snow') {
+        // Spawn Arctic species & Frost Mammoth strictly inside the Northern Snow & Glacier sector
+        const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.15;
+        const r = Math.sqrt(minRSq + Math.random() * (maxRSq - minRSq));
+        x = Math.cos(angle) * r;
+        z = Math.sin(angle) * r;
+        if (!isInSnowBiome(x, z)) continue;
+      } else if (habitat === 'water' || habitat === 'shore') {
         // Spawn amphibious species directly in/along the Natural Lake and Winding River / Estuary
         const inLake = Math.random() < 0.45;
         if (inLake) {
@@ -1006,6 +1094,7 @@ export class EntityManager {
 
       const r = Math.hypot(x, z);
       if (r < SPAWN_CLEAR_RADIUS + 4 || r > PLAYABLE_RADIUS - 5) continue;
+      if (habitat !== 'snow' && isInSnowBiome(x, z)) continue;
 
       const pdx = x - playerPos.x;
       const pdz = z - playerPos.z;
@@ -1047,7 +1136,7 @@ export class EntityManager {
         x,
         z,
         this.assets,
-        getWorldTierHpMultiplier(this.worldTier),
+        getWorldTierHpMultiplier(this.worldTier) * this.extraEnemyHpMultiplier,
         getWorldTierAttackMultiplier(this.worldTier),
         getWorldTierSpeedMultiplier(this.worldTier),
       );

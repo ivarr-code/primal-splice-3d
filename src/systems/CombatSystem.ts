@@ -175,31 +175,42 @@ export class CombatSystem {
     });
   }
 
-  /** Called by AnimalAISystem when a Biome Boss finishes its Ground Slam or Venom Nova telegraph. */
-  handleBossAoeDetonate(boss: Animal, centerX: number, centerZ: number, radius: number): void {
+  /** Called by AnimalAISystem when a Biome Boss finishes its AoE or Frost Mammoth Tusk Charge telegraph. */
+  handleBossAoeDetonate(
+    boss: Animal,
+    centerX: number,
+    centerZ: number,
+    radius: number,
+    overrideAoeType?: 'ground_slam' | 'venom_nova' | 'glacier_stomp' | 'tusk_charge',
+  ): void {
     if (!boss.alive) return;
-    const aoeType = boss.data.bossAoeType ?? 'ground_slam';
+    const aoeType = overrideAoeType ?? boss.data.bossAoeType ?? 'ground_slam';
 
     this.events.emit('combat:bossAoe', {
       bossId: boss.data.id,
       aoeType,
     });
 
-    const fxColor = aoeType === 'venom_nova' ? 0xc026d3 : 0xf97316;
+    const fxColor =
+      aoeType === 'venom_nova'
+        ? 0xc026d3
+        : aoeType === 'glacier_stomp' || aoeType === 'tusk_charge'
+          ? 0x38bdf8
+          : 0xf97316;
     this.entities.spawnImpactParticles(
       { x: centerX, y: boss.position.y + 0.6, z: centerZ },
       fxColor,
-      24,
-      8.5,
+      26,
+      8.8,
     );
 
-    // Proximity-scaled heavy camera shake on Boss AoE slam/nova
+    // Proximity-scaled heavy camera shake on Boss AoE slam/nova/glacier stomp
     const distToBossAoe = Math.hypot(this.player.position.x - centerX, this.player.position.z - centerZ);
     if (distToBossAoe <= radius + 16) {
       const prox = 1 - Math.min(1, distToBossAoe / (radius + 16));
       this.cameraRig.addTrauma(0.38 + prox * 0.45);
     }
-    this.vfx.spawnDustRing(centerX, boss.position.y, centerZ, radius * 0.8, fxColor, 20);
+    this.vfx.spawnDustRing(centerX, boss.position.y, centerZ, radius * 0.85, fxColor, 22);
 
     // Check immediate player blast hit
     if (!this.player.isDead) {
@@ -209,8 +220,13 @@ export class CombatSystem {
       if (dist <= radius + this.player.radius) {
         const dirX = dist > 1e-4 ? dx / dist : 1;
         const dirZ = dist > 1e-4 ? dz / dist : 0;
-        const mult = aoeType === 'ground_slam' ? 1.45 : 1.25;
-        const kb = aoeType === 'ground_slam' ? 14 : 9.5;
+        const mult =
+          aoeType === 'ground_slam' || aoeType === 'glacier_stomp'
+            ? 1.45
+            : aoeType === 'tusk_charge'
+              ? 1.55
+              : 1.25;
+        const kb = aoeType === 'tusk_charge' ? 16.5 : aoeType === 'ground_slam' || aoeType === 'glacier_stomp' ? 14 : 9.5;
         const rawDamage = Math.round(boss.effectiveAttack * mult);
         const applied = this.player.takeDamage(rawDamage, dirX, dirZ, kb);
         if (applied > 0) {
@@ -254,6 +270,75 @@ export class CombatSystem {
           });
         }
       });
+    }
+  }
+
+  /** Called when a telegraphed STORM lightning bolt strikes (damages player, wildlife & Rivals!). */
+  handleLightningStrike(x: number, z: number, radius: number): void {
+    const distP = Math.hypot(this.player.position.x - x, this.player.position.z - z);
+    if (distP <= radius + 24) {
+      const prox = 1 - Math.min(1, distP / (radius + 24));
+      this.cameraRig.addTrauma(0.28 + prox * 0.44);
+    }
+    this.vfx.spawnDustRing(x, this.player.position.y, z, radius * 0.85, 0x7dd3fc, 16);
+
+    if (!this.player.isDead && distP <= radius + this.player.radius) {
+      const dx = this.player.position.x - x;
+      const dz = this.player.position.z - z;
+      const dirX = distP > 1e-4 ? dx / distP : 1;
+      const dirZ = distP > 1e-4 ? dz / distP : 0;
+      const applied = this.player.takeDamage(28, dirX, dirZ, 11);
+      if (applied > 0) {
+        this.events.emit('combat:damage', {
+          target: 'player',
+          amount: applied,
+          worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
+          kind: 'skill',
+        });
+      }
+    }
+
+    // Strike any wildlife or Rival standing in the lightning radius!
+    const animals = this.entities.getAnimals();
+    const defeated: Animal[] = [];
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i];
+      if (!a.alive) continue;
+      const dx = a.position.x - x;
+      const dz = a.position.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius + a.data.collisionRadius) {
+        const dirX = d > 1e-4 ? dx / d : 1;
+        const dirZ = d > 1e-4 ? dz / d : 0;
+        const killed = a.takeDamage(55, dirX, dirZ, 10);
+        this.events.emit('combat:damage', {
+          target: 'animal',
+          amount: 55,
+          worldPos: { x: a.position.x, y: a.position.y + a.hpBarWorldHeight + 0.2, z: a.position.z },
+          kind: 'skill',
+        });
+        if (killed) defeated.push(a);
+      }
+    }
+    this.finalizeDefeatedAnimals(defeated);
+
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive) {
+      const dx = rival.position.x - x;
+      const dz = rival.position.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius + rival.collisionRadius) {
+        const dirX = d > 1e-4 ? dx / d : 1;
+        const dirZ = d > 1e-4 ? dz / d : 0;
+        const killed = rival.takeDamage(68, dirX, dirZ, 8);
+        this.events.emit('combat:damage', {
+          target: 'animal',
+          amount: 68,
+          worldPos: { x: rival.position.x, y: rival.position.y + rival.hpBarWorldHeight + 0.2, z: rival.position.z },
+          kind: 'skill',
+        });
+        if (killed) this.finalizeDefeatedRival(rival);
+      }
     }
   }
 
@@ -402,9 +487,12 @@ export class CombatSystem {
 
     // Directional combat skills use camera-forward with soft frontal aim-assist
     const aimYaw =
-      animal.id === 'rabbit' || animal.id === 'fox'
+      animal.id === 'rabbit' || animal.id === 'fox' || animal.id === 'arctic_fox'
         ? cameraYaw
-        : this.computeSoftAimYaw(cameraYaw, animal.id === 'eagle' || animal.id === 'frog' ? 9.5 : 7.0);
+        : this.computeSoftAimYaw(
+            cameraYaw,
+            animal.id === 'eagle' || animal.id === 'ice_eagle' || animal.id === 'frog' ? 9.5 : 7.0,
+          );
     const dirX = Math.sin(aimYaw);
     const dirZ = Math.cos(aimYaw);
     const yaw = aimYaw;
@@ -415,6 +503,108 @@ export class CombatSystem {
     this.events.emit('skill:used', { animal });
 
     switch (animal.id) {
+      case 'arctic_fox': {
+        // Frost Pounce: nimble icy dash leaving frost trail & slowing nearby foes
+        this.player.triggerDash(dirX, dirZ, this.player.moveSpeed * 2.45, 0.24, 0.3);
+        this.vfx.spawnDustRing(this.player.position.x, this.player.position.y, this.player.position.z, 2.8, 0x7dd3fc, 14);
+        this.entities.spawnImpactParticles(
+          { x: this.player.position.x, y: this.player.position.y + 0.7, z: this.player.position.z },
+          0x7dd3fc,
+          14,
+          6.0,
+        );
+        this.applyAoeHit(
+          this.player.position.x + dirX * 2.2,
+          this.player.position.z + dirZ * 2.2,
+          3.4,
+          Math.round(atk * 1.15),
+          6.5,
+          'skill',
+          undefined,
+          { slowDuration: 3.0 },
+        );
+        break;
+      }
+
+      case 'snow_wolf': {
+        // Blizzard Howl: freezing AoE howl slowing all surrounding enemies
+        const px = this.player.position.x;
+        const pz = this.player.position.z;
+        this.cameraRig.addTrauma(0.32);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 5.4, 0x38bdf8, 22);
+        this.entities.spawnAoeTelegraph(px, pz, 5.6, 0.24, 0x38bdf8);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.9, z: pz }, 0xbae6fd, 20, 7.6);
+        const hits = this.applyAoeHit(
+          px,
+          pz,
+          5.6,
+          Math.round(atk * 1.45),
+          9.5,
+          'skill',
+          undefined,
+          { slowDuration: 4.0 },
+        );
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.045);
+        break;
+      }
+
+      case 'ice_eagle': {
+        // Glacial Gale: icy gale projectile forward exploding with frost slow AoE
+        this.player.tryStartAttack(yaw);
+        this.entities.spawnProjectile(this.player.position, dirX, dirZ, 26, 20, (hx, hy, hz) => {
+          this.entities.spawnImpactParticles({ x: hx, y: hy, z: hz }, 0x7dd3fc, 16, 6.4);
+          this.vfx.spawnDustRing(hx, hy - 0.8, hz, 3.2, 0x38bdf8, 16);
+          const hits = this.applyAoeHit(
+            hx,
+            hz,
+            3.3,
+            Math.round(atk * 1.5),
+            8.5,
+            'skill',
+            undefined,
+            { slowDuration: 3.5 },
+          );
+          if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.04);
+        });
+        break;
+      }
+
+      case 'polar_bear': {
+        // Permafrost Slam: crushing icy claw AoE + freeze/stun ~0.8s + heavy shake
+        const px = this.player.position.x;
+        const pz = this.player.position.z;
+        this.player.tryStartAttack(yaw);
+        this.cameraRig.addTrauma(0.55);
+        this.vfx.spawnDustRing(px, this.player.position.y, pz, 5.0, 0x38bdf8, 24);
+        this.entities.spawnAoeTelegraph(px, pz, 5.2, 0.24, 0x38bdf8);
+        this.entities.spawnImpactParticles({ x: px, y: this.player.position.y + 0.6, z: pz }, 0xbae6fd, 22, 8.2);
+        const hits = this.applyAoeHit(
+          px,
+          pz,
+          5.2,
+          Math.round(atk * 2.15),
+          16.5,
+          'skill',
+          undefined,
+          { slowDuration: 3.2 },
+        );
+        // Apply ~0.8s frost stun to all caught targets
+        const animals = this.entities.getAnimals();
+        for (let i = 0; i < animals.length; i++) {
+          const a = animals[i];
+          if (!a.alive) continue;
+          if (Math.hypot(a.position.x - px, a.position.z - pz) <= 5.2 + a.data.collisionRadius) {
+            a.applyStun(0.8);
+          }
+        }
+        const rival = this.entities.getActiveRival();
+        if (rival && rival.alive && Math.hypot(rival.position.x - px, rival.position.z - pz) <= 5.2 + rival.collisionRadius) {
+          rival.applyStun(0.8);
+        }
+        if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.065);
+        break;
+      }
+
       case 'frog': {
         // Leap Lash: long amphibious jump + medium-range tongue whip upon landing
         this.entities.spawnImpactParticles(
@@ -880,6 +1070,7 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
+    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
   ): number {
     const animals = this.entities.getAnimals();
     const defeated: Animal[] = [];
@@ -897,7 +1088,7 @@ export class CombatSystem {
       const dirX = dist > 1e-4 ? dx / dist : 1;
       const dirZ = dist > 1e-4 ? dz / dist : 0;
 
-      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
+      const killed = this.damageAnimal(animal, baseDamage, dirX, dirZ, knockback, defaultKind, dot, extras);
       hitCount++;
       if (killed) defeated.push(animal);
     }
@@ -912,7 +1103,7 @@ export class CombatSystem {
       if (dist <= radius + rival.collisionRadius) {
         const dirX = dist > 1e-4 ? dx / dist : 1;
         const dirZ = dist > 1e-4 ? dz / dist : 0;
-        this.damageRival(rival, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
+        this.damageRival(rival, baseDamage, dirX, dirZ, knockback, defaultKind, dot, extras);
         hitCount++;
       }
     }
@@ -1048,7 +1239,8 @@ export class CombatSystem {
     const stealthCrit = this.player.consumeStealthCrit();
     const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
     const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
-    const scaledBase = Math.round(baseDamage * nightMult);
+    const slowMult = rival.slowTimer > 0 ? 1 + this.player.bonusDamageVsSlowed : 1.0;
+    const scaledBase = Math.round(baseDamage * nightMult * slowMult);
     const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
     const killed = rival.takeDamage(damage, dirX, dirZ, knockback);
 
@@ -1061,7 +1253,8 @@ export class CombatSystem {
 
     if (!killed) {
       if (dot) rival.applyDot(dot.kind, dot.damagePerTick, dot.duration);
-      if (extras?.slowDuration) rival.applySlow(extras.slowDuration);
+      const slowDur = Math.max(extras?.slowDuration ?? 0, this.player.chillOnHit ? 2.2 : 0);
+      if (slowDur > 0) rival.applySlow(slowDur);
       if (extras?.armorShredDuration) rival.applyArmorShred(extras.armorShredDuration);
     }
 
@@ -1134,7 +1327,8 @@ export class CombatSystem {
     const stealthCrit = this.player.consumeStealthCrit();
     const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
     const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
-    const scaledBase = Math.round(baseDamage * nightMult);
+    const slowMult = animal.slowTimer > 0 ? 1 + this.player.bonusDamageVsSlowed : 1.0;
+    const scaledBase = Math.round(baseDamage * nightMult * slowMult);
     const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
     const killed = animal.takeDamage(damage, dirX, dirZ, knockback);
 
@@ -1163,7 +1357,8 @@ export class CombatSystem {
 
     if (!killed) {
       if (dot) animal.applyDot(dot.kind, dot.damagePerTick, dot.duration);
-      if (extras?.slowDuration) animal.applySlow(extras.slowDuration);
+      const slowDur = Math.max(extras?.slowDuration ?? 0, this.player.chillOnHit ? 2.2 : 0);
+      if (slowDur > 0) animal.applySlow(slowDur);
       if (extras?.armorShredDuration) animal.applyArmorShred(extras.armorShredDuration);
     }
 

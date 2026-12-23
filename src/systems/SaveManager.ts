@@ -45,6 +45,7 @@ export interface SaveSnapshot {
   threatPoints?: number;
   rivalKills?: number;
   mutagenPowerBonus?: number;
+  isDailyChallenge?: boolean;
   timestamp: number;
 }
 
@@ -271,6 +272,7 @@ export class SaveManager {
       threatPoints,
       rivalKills,
       mutagenPowerBonus,
+      isDailyChallenge: Boolean(obj.isDailyChallenge),
       timestamp,
     };
   }

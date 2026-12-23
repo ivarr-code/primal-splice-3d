@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FRESH_WATER_LEVEL, WATER_LEVEL } from '../data/biomes';
+import { FRESH_WATER_LEVEL, getSnowSectorWeight, WATER_LEVEL } from '../data/biomes';
 
 export interface RiverSamplePoint {
   readonly x: number;
@@ -10,6 +10,19 @@ export interface RiverSamplePoint {
 export const LAKE_CENTER_X = 36;
 export const LAKE_CENTER_Z = -30;
 export const LAKE_BASE_RADIUS = 27.5;
+
+/** Frozen glacial ice pond inside the Northern Snow sector (slippery surface for non-Arctic builds). */
+export const FROZEN_POND_CENTER_X = -10;
+export const FROZEN_POND_CENTER_Z = -152;
+export const FROZEN_POND_RADIUS = 23.5;
+export const FROZEN_POND_SURFACE_Y = 5.65;
+
+/** 3 Ancient Warm Campfires / Thermal Geysers positioned safely inside the Snow & Glacier sector. */
+export const SNOW_CAMPFIRES: ReadonlyArray<{ readonly x: number; readonly z: number }> = [
+  { x: 64, z: -152 },  // Near North Frost Ruin border
+  { x: -46, z: -136 }, // Western glacier trailhead
+  { x: 18, z: -182 },  // High glacier ridge shelter near Frost Mammoth territory
+];
 
 const RIVER_CONTROL_POINTS: ReadonlyArray<[number, number, number]> = [
   // [x, z, halfWidth]
@@ -131,6 +144,40 @@ export function getLakeRadiusAtAngle(theta: number): number {
     Math.cos(theta * 5 - 1.1) * 1.6 +
     Math.sin(theta * 2 - 0.4) * 1.4
   );
+}
+
+/** Organic radius of the frozen glacial ice pond at angle theta. */
+export function getFrozenPondRadiusAtAngle(theta: number): number {
+  return (
+    FROZEN_POND_RADIUS +
+    Math.sin(theta * 3 - 0.4) * 2.4 +
+    Math.cos(theta * 5 + 0.9) * 1.3
+  );
+}
+
+/** Signed distance to the frozen pond rim (< 0 inside ice sheet, > 0 outside). */
+export function getFrozenPondSignedDistance(x: number, z: number): number {
+  const dx = x - FROZEN_POND_CENTER_X;
+  const dz = z - FROZEN_POND_CENTER_Z;
+  const dist = Math.hypot(dx, dz);
+  if (dist > FROZEN_POND_RADIUS + 18) return dist - FROZEN_POND_RADIUS;
+  const theta = Math.atan2(dz, dx);
+  return dist - getFrozenPondRadiusAtAngle(theta);
+}
+
+export function isOnFrozenIce(x: number, z: number): boolean {
+  return getFrozenPondSignedDistance(x, z) < -0.5;
+}
+
+export function isNearWarmHeatSource(x: number, z: number, radius = 10.5): boolean {
+  const rSq = radius * radius;
+  for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
+    const cf = SNOW_CAMPFIRES[i];
+    const dx = x - cf.x;
+    const dz = z - cf.z;
+    if (dx * dx + dz * dz <= rSq) return true;
+  }
+  return false;
 }
 
 /**
@@ -289,7 +336,17 @@ function getBaseLandHeight(x: number, z: number): number {
   const desertHeight = (rimBand * (3.4 + craterRidge * 4.6) - craterDip * 0.95) * zone3Weight;
 
   const relief = (meadowHeight + forestHeight + desertHeight) * inlandMask;
-  return coastalShelf + seabedDrop + relief;
+  const snowLift = getSnowSectorWeight(x, z) * 2.2 * inlandMask;
+  let finalH = coastalShelf + seabedDrop + relief + snowLift;
+
+  // Gently flatten the glacial basin around the frozen ice pond so the ice sheet sits flush
+  const pondSigned = getFrozenPondSignedDistance(x, z);
+  if (pondSigned < 12) {
+    const pondMask = 1 - smoothstep(-1.5, 12, pondSigned);
+    const targetY = pondSigned < 0 ? FROZEN_POND_SURFACE_Y - 0.08 : FROZEN_POND_SURFACE_Y + 0.25;
+    finalH = finalH + (targetY - finalH) * pondMask * 0.92;
+  }
+  return finalH;
 }
 
 /**

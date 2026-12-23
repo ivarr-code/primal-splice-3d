@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import {
   BIOMES,
+  FROZEN_ICE_COLOR,
+  getSnowSectorWeight,
   ISLAND_MESH_RADIUS,
+  isInSnowBiome,
   PLAYABLE_RADIUS,
   RIVERBED_PEBBLE_COLOR,
   RIVERBED_SAND_COLOR,
   SEABED_COLOR,
   SHORE_SAND_COLOR,
+  SNOW_BIOME,
   SPAWN_CLEAR_RADIUS,
   WATER_LEVEL,
 } from '../data/biomes';
@@ -15,14 +19,20 @@ import { TextureFactory } from '../core/TextureFactory';
 import type { CollisionRegistry } from './CollisionRegistry';
 import {
   fbm2D,
+  FROZEN_POND_CENTER_X,
+  FROZEN_POND_CENTER_Z,
+  FROZEN_POND_SURFACE_Y,
   getFreshWaterSignedDistance,
   getFreshWaterSurfaceY,
+  getFrozenPondRadiusAtAngle,
+  getFrozenPondSignedDistance,
   getHeight,
   getLakeRadiusAtAngle,
   getRiverPolyline,
   getTerrainSlope,
   LAKE_CENTER_X,
   LAKE_CENTER_Z,
+  SNOW_CAMPFIRES,
 } from './TerrainHeight';
 
 interface PropInstanceSpec {
@@ -88,6 +98,9 @@ export class WorldGenerator {
   private readonly disposableMaterials: THREE.Material[] = [];
   private oceanState: WaterState | null = null;
   private freshWaterState: WaterState | null = null;
+  private terrainMaterial: THREE.MeshStandardMaterial | null = null;
+  private readonly campfireFlames: THREE.Mesh[] = [];
+  private currentWetness = 0;
   private waterTick = 0;
 
   constructor(
@@ -107,6 +120,11 @@ export class WorldGenerator {
     const freshWaterMesh = this.buildFreshWater();
     this.root.add(freshWaterMesh);
 
+    const frozenPondMesh = this.buildFrozenIcePond();
+    this.root.add(frozenPondMesh);
+
+    this.buildSnowCampfires();
+
     // Order matters: build curated ruins & fallen trees first so biome trees never clip into them
     this.populateRuins();
     this.populateFallenTrees();
@@ -117,7 +135,27 @@ export class WorldGenerator {
     return this.root;
   }
 
+  /** Smoothly adjusts terrain wet sheen & darkness during rainstorms (0 = dry, 1 = soaked). */
+  setWetness(wetness: number): void {
+    const clamped = Math.max(0, Math.min(1, wetness));
+    if (Math.abs(clamped - this.currentWetness) < 0.01) return;
+    this.currentWetness = clamped;
+    if (this.terrainMaterial) {
+      this.terrainMaterial.roughness = 0.94 - clamped * 0.34;
+      const tint = 1.0 - clamped * 0.14;
+      this.terrainMaterial.color.setRGB(tint, tint, tint + clamped * 0.03);
+    }
+  }
+
   update(dt: number, elapsed: number): void {
+    // Animate warm snow-biome campfires with organic flickering glow
+    for (let i = 0; i < this.campfireFlames.length; i++) {
+      const flame = this.campfireFlames[i];
+      const flicker = 0.86 + Math.sin(elapsed * 11.5 + i * 2.3) * 0.14 + Math.cos(elapsed * 17.2 + i) * 0.06;
+      flame.scale.set(0.92 + (flicker - 0.86) * 0.6, flicker * 1.12, 0.92 + (flicker - 0.86) * 0.6);
+      flame.rotation.y = elapsed * (1.8 + i * 0.35);
+    }
+
     // Smooth continuous UV scrolling on water normal maps every frame for shimmering river flow & ocean glints
     if (this.freshWaterState) {
       this.freshWaterState.normalTex.offset.x = (elapsed * 0.055) % 1;
@@ -271,6 +309,25 @@ export class WorldGenerator {
 
       vertColor.lerp(colorA, t23);
 
+      // Northern Snow & Glacier sector smooth blend (feathering organically over Zone 2 & 3)
+      const snowWeight = getSnowSectorWeight(cx, cz);
+      if (snowWeight > 0.005) {
+        colorA
+          .setHex(SNOW_BIOME.groundPrimary)
+          .lerp(colorC.setHex(SNOW_BIOME.groundSecondary), nVal * 0.65);
+        if (slope > 0.13) {
+          colorA.lerp(colorC.setHex(SNOW_BIOME.slopeColor), smoothstep(0.13, 0.34, slope));
+        }
+        vertColor.lerp(colorA, snowWeight);
+      }
+
+      // Frozen glacial pond icy bed tint
+      const frozenSigned = getFrozenPondSignedDistance(cx, cz);
+      if (frozenSigned < 3.5) {
+        const iceMask = smoothstep(3.5, -1.0, frozenSigned);
+        vertColor.lerp(colorC.setHex(FROZEN_ICE_COLOR), iceMask * 0.72);
+      }
+
       // Lake & shallow river sandy/pebbled shoreline and visible riverbed tint
       const waterSigned = getFreshWaterSignedDistance(cx, cz);
       if (waterSigned < 4.8) {
@@ -340,6 +397,7 @@ export class WorldGenerator {
       terrainPbr.bumpMap,
       0.24,
     );
+    this.terrainMaterial = material;
 
     this.disposableGeometries.push(geometry);
     this.disposableMaterials.push(material);
@@ -567,6 +625,167 @@ export class WorldGenerator {
     this.disposableGeometries.push(geometry);
     this.disposableMaterials.push(material);
     return mesh;
+  }
+
+  /** Builds a gleaming smooth frozen ice pond sheet inside the Northern Snow & Glacier sector. */
+  private buildFrozenIcePond(): THREE.Mesh {
+    const segs = 32;
+    const rings = 4;
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    positions.push(FROZEN_POND_CENTER_X, FROZEN_POND_SURFACE_Y, FROZEN_POND_CENTER_Z);
+    uvs.push(0.5, 0.5);
+
+    for (let rIdx = 1; rIdx <= rings; rIdx++) {
+      const frac = rIdx / rings;
+      for (let s = 0; s < segs; s++) {
+        const theta = (s / segs) * Math.PI * 2;
+        const maxR = getFrozenPondRadiusAtAngle(theta) + 1.4;
+        const rad = maxR * frac;
+        const px = FROZEN_POND_CENTER_X + Math.cos(theta) * rad;
+        const pz = FROZEN_POND_CENTER_Z + Math.sin(theta) * rad;
+        positions.push(px, FROZEN_POND_SURFACE_Y, pz);
+        uvs.push(0.5 + Math.cos(theta) * frac * 0.5, 0.5 + Math.sin(theta) * frac * 0.5);
+      }
+    }
+
+    for (let s = 0; s < segs; s++) {
+      const next = (s + 1) % segs;
+      indices.push(0, 1 + next, 1 + s);
+    }
+    for (let rIdx = 1; rIdx < rings; rIdx++) {
+      const ringA = 1 + (rIdx - 1) * segs;
+      const ringB = 1 + rIdx * segs;
+      for (let s = 0; s < segs; s++) {
+        const next = (s + 1) % segs;
+        indices.push(ringA + s, ringA + next, ringB + s);
+        indices.push(ringA + next, ringB + next, ringB + s);
+      }
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+
+    const texFactory = TextureFactory.getInstance();
+    const stonePbr = texFactory.getSurfaceSet('stone');
+    const material = texFactory.registerMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0xa5e4fc,
+        emissive: 0x164e63,
+        emissiveIntensity: 0.14,
+        flatShading: false,
+        bumpMap: stonePbr.bumpMap,
+        bumpScale: 0.04,
+        roughness: 0.08,
+        metalness: 0.16,
+        envMapIntensity: 1.55,
+        transparent: true,
+        opacity: 0.84,
+      }),
+      stonePbr.bumpMap,
+      0.04,
+    );
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'frozen_ice_pond';
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    this.disposableGeometries.push(geometry);
+    this.disposableMaterials.push(material);
+    return mesh;
+  }
+
+  /** Builds 3 ancient stone-ringed warm campfires in the Snow sector so players can thaw Cold Gauge. */
+  private buildSnowCampfires(): void {
+    const stoneMat = this.assets.getStonePropMaterial();
+    const woodMat = this.assets.getWoodPropMaterial();
+    const emberMat = new THREE.MeshStandardMaterial({
+      color: 0xff6b1a,
+      emissive: 0xff5500,
+      emissiveIntensity: 1.4,
+      roughness: 0.4,
+    });
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const innerFlameMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3b0,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const ringGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.disposableMaterials.push(emberMat, flameMat, innerFlameMat, ringGlowMat);
+
+    const rockGeo = new THREE.SphereGeometry(0.32, 8, 6);
+    const logGeo = new THREE.CylinderGeometry(0.11, 0.13, 1.55, 7);
+    const emberGeo = new THREE.SphereGeometry(0.46, 10, 8);
+    const flameGeo = new THREE.ConeGeometry(0.54, 1.65, 8);
+    const innerFlameGeo = new THREE.ConeGeometry(0.32, 1.15, 7);
+    const auraGeo = new THREE.RingGeometry(0.8, 4.6, 20);
+    auraGeo.rotateX(-Math.PI / 2);
+    this.disposableGeometries.push(rockGeo, logGeo, emberGeo, flameGeo, innerFlameGeo, auraGeo);
+
+    for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
+      const cf = SNOW_CAMPFIRES[i];
+      const y = getHeight(cf.x, cf.z);
+      const group = new THREE.Group();
+      group.position.set(cf.x, y, cf.z);
+
+      for (let s = 0; s < 8; s++) {
+        const a = (s / 8) * Math.PI * 2;
+        const stone = new THREE.Mesh(rockGeo, stoneMat);
+        stone.position.set(Math.cos(a) * 0.95, 0.16, Math.sin(a) * 0.95);
+        stone.scale.set(1.1, 0.72, 0.95);
+        stone.castShadow = true;
+        stone.receiveShadow = true;
+        group.add(stone);
+      }
+
+      for (let l = 0; l < 3; l++) {
+        const log = new THREE.Mesh(logGeo, woodMat);
+        log.position.set(0, 0.2, 0);
+        log.rotation.set(0.22, (l / 3) * Math.PI, Math.PI / 2 - 0.18);
+        group.add(log);
+      }
+
+      const ember = new THREE.Mesh(emberGeo, emberMat);
+      ember.scale.set(1.1, 0.5, 1.1);
+      ember.position.set(0, 0.18, 0);
+      group.add(ember);
+
+      const flame = new THREE.Mesh(flameGeo, flameMat);
+      flame.position.set(0, 0.95, 0);
+      const inner = new THREE.Mesh(innerFlameGeo, innerFlameMat);
+      inner.position.set(0, -0.18, 0);
+      flame.add(inner);
+      group.add(flame);
+      this.campfireFlames.push(flame);
+
+      const warmRing = new THREE.Mesh(auraGeo, ringGlowMat);
+      warmRing.position.set(0, 0.14, 0);
+      group.add(warmRing);
+
+      // Subtle warm glow light on the primary glacier ridge campfire
+      const warmLight = new THREE.PointLight(0xff8c3b, 3.2, 16, 1.8);
+      warmLight.position.set(0, 1.8, 0);
+      group.add(warmLight);
+
+      this.collisions.registerCircle(cf.x, cf.z, 1.15, 'campfire');
+      this.root.add(group);
+    }
   }
 
   /**
@@ -1008,6 +1227,9 @@ export class WorldGenerator {
     const meadowBushes: PropInstanceSpec[] = [];
 
     const pineTrees: PropInstanceSpec[] = [];
+    const snowPineTrees: PropInstanceSpec[] = [];
+    const glacierIceBlocks: PropInstanceSpec[] = [];
+    const snowRocks: PropInstanceSpec[] = [];
     const forestRocks: PropInstanceSpec[] = [];
     const forestBushes: PropInstanceSpec[] = [];
 
@@ -1045,8 +1267,10 @@ export class WorldGenerator {
 
         if (r < SPAWN_CLEAR_RADIUS) continue;
 
-        // Keep dryland trees, rocks & desert features cleanly out of lake & river channels
+        // Keep dryland trees, rocks & desert features cleanly out of lake, river & frozen pond
         if (getFreshWaterSignedDistance(x, z) < 2.4) continue;
+        if (getFrozenPondSignedDistance(x, z) < 2.0) continue;
+        if (isInSnowBiome(x, z)) continue;
 
         const y = getHeight(x, z);
         if (y < 0.85) continue;
@@ -1104,10 +1328,61 @@ export class WorldGenerator {
     sampleBand(craterCrystals, 46, 168, 232, 0.85, 1.48, 0.78, 0.9, 0.12, 0.4, 'crater_crystal');
     sampleBand(fossilBones, 34, 170, 232, 0.9, 1.38, 0.85, 1.1, 0.1, 0.3, 'fossil_bone');
 
+    // Zone 4 (Northern Sector 115–234): Puncak Salju & Gletser — snowy pines, glacier ice & frost rocks
+    const sampleSnowSector = (
+      targetList: PropInstanceSpec[],
+      count: number,
+      minR: number,
+      maxR: number,
+      scaleMin: number,
+      scaleMax: number,
+      colliderRadius: number,
+      footprintRadius: number,
+      sinkBias: number,
+      tag: string,
+    ): void => {
+      const minRSq = minR * minR;
+      const maxRSq = maxR * maxR;
+      let attempts = 0;
+      while (targetList.length < count && attempts < count * 22) {
+        attempts++;
+        const angle = -Math.PI / 2 + (rng() - 0.5) * 1.24;
+        const r = Math.sqrt(minRSq + rng() * (maxRSq - minRSq));
+        const x = Math.cos(angle) * r;
+        const z = Math.sin(angle) * r;
+        if (!isInSnowBiome(x, z)) continue;
+        if (getFrozenPondSignedDistance(x, z) < 2.2) continue;
+        const y = getHeight(x, z);
+        if (y < 1.1 || getTerrainSlope(x, z) > 0.38) continue;
+
+        const scale = scaleMin + rng() * (scaleMax - scaleMin);
+        const scaledCol = colliderRadius * scale;
+        if (this.collisions.hasOverlap(x, z, Math.max(scaledCol, footprintRadius * scale), 1.3)) {
+          continue;
+        }
+        if (colliderRadius > 0) {
+          this.collisions.registerCircle(x, z, scaledCol, tag);
+        }
+        targetList.push({
+          x,
+          y: y - sinkBias * scale,
+          z,
+          rotY: rng() * Math.PI * 2,
+          scale,
+          tint: 0.92 + rng() * 0.14,
+        });
+      }
+    };
+
+    sampleSnowSector(snowPineTrees, 92, 118, 224, 0.94, 1.56, 0.46, 0.85, 0.08, 'snow_pine');
+    sampleSnowSector(glacierIceBlocks, 52, 130, 230, 0.9, 1.85, 1.05, 1.2, 0.16, 'glacier_ice');
+    sampleSnowSector(snowRocks, 46, 120, 228, 0.8, 1.5, 0.95, 1.05, 0.14, 'snow_rock');
+
     const woodMat = this.assets.getWoodPropMaterial();
     const foliageMat = this.assets.getFoliagePropMaterial();
     const stoneMat = this.assets.getStonePropMaterial();
     const crystalMat = this.assets.getCrystalPropMaterial();
+    const glacierMat = this.assets.getGlacierIceMaterial();
 
     // InstancedMesh batches with dedicated PBR bark / foliage / stone / crystal materials
     this.addInstancedBatch('meadow_tree_trunks', this.assets.createMeadowTreeTrunkGeometry(), meadowTrees, true, woodMat);
@@ -1171,6 +1446,18 @@ export class WorldGenerator {
       'fossil_bones',
       this.assets.createFossilBoneGeometry(),
       fossilBones,
+      true,
+      stoneMat,
+    );
+
+    // Snow & Glacier Sector instanced batches
+    this.addInstancedBatch('snow_pine_trunks', this.assets.createPineTreeTrunkGeometry(), snowPineTrees, true, woodMat);
+    this.addInstancedBatch('snow_pine_canopies', this.assets.createSnowPineCanopyGeometry(), snowPineTrees, true, foliageMat);
+    this.addInstancedBatch('glacier_ice_blocks', this.assets.createGlacierIceGeometry(), glacierIceBlocks, true, glacierMat);
+    this.addInstancedBatch(
+      'snow_rocks',
+      this.assets.createRockGeometry(0x9fb5c7, 0xd8ebf7),
+      snowRocks,
       true,
       stoneMat,
     );

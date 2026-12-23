@@ -58,6 +58,7 @@ export class ChimeraRigBuilder {
 
     const hasDeer = activeSet.has('deer');
     const hasWolf = activeSet.has('wolf');
+    const hasSnowWolf = activeSet.has('snow_wolf');
     const hasBoar = activeSet.has('boar');
     const hasHippo = activeSet.has('hippo');
     const hasLion = activeSet.has('lion');
@@ -65,20 +66,23 @@ export class ChimeraRigBuilder {
     const hasTurtle = activeSet.has('turtle');
     const hasEagle = activeSet.has('eagle');
     const hasOwl = activeSet.has('owl');
+    const hasIceEagle = activeSet.has('ice_eagle');
 
     const hasBear = activeSet.has('bear');
+    const hasPolarBear = activeSet.has('polar_bear');
     const hasTiger = activeSet.has('tiger');
     const hasGorilla = activeSet.has('gorilla');
 
     const hasScorpion = activeSet.has('scorpion');
     const hasCobra = activeSet.has('cobra');
     const hasFox = activeSet.has('fox');
+    const hasArcticFox = activeSet.has('arctic_fox');
     const hasCrocodile = activeSet.has('crocodile');
     const hasKomodo = activeSet.has('komodo');
 
-    const hasAnyTail = hasScorpion || hasCobra || hasFox || hasCrocodile || hasKomodo;
-    const hasAnyHead = hasDeer || hasWolf || hasBoar || hasHippo || hasLion;
-    const hasSnout = hasWolf || hasHippo;
+    const hasAnyTail = hasScorpion || hasCobra || hasFox || hasArcticFox || hasCrocodile || hasKomodo;
+    const hasAnyHead = hasDeer || hasWolf || hasSnowWolf || hasBoar || hasHippo || hasLion;
+    const hasSnout = hasWolf || hasSnowWolf || hasHippo;
 
     // --- socket_body ---
     if (hasRabbit) {
@@ -96,16 +100,19 @@ export class ChimeraRigBuilder {
 
     // --- socket_head ---
     if (hasLion) {
-      this.attachLionManeHead(sockets.socket_head, hasWolf || hasHippo);
+      this.attachLionManeHead(sockets.socket_head, hasWolf || hasSnowWolf || hasHippo);
     }
     if (hasWolf) {
-      this.attachWolfHead(sockets.socket_head);
+      this.attachWolfHead(sockets.socket_head, false);
+    }
+    if (hasSnowWolf) {
+      this.attachWolfHead(sockets.socket_head, true);
     }
     if (hasHippo) {
-      this.attachHippoJaws(sockets.socket_head, hasWolf);
+      this.attachHippoJaws(sockets.socket_head, hasWolf || hasSnowWolf);
     }
     if (hasDeer) {
-      this.attachDeerAntlers(sockets.socket_head, hasWolf || hasLion);
+      this.attachDeerAntlers(sockets.socket_head, hasWolf || hasSnowWolf || hasLion);
     }
     if (hasBoar) {
       this.attachBoarTusks(sockets.socket_head, hasSnout);
@@ -117,21 +124,27 @@ export class ChimeraRigBuilder {
       handles.shellGuardAura = this.attachShellGuardAura(sockets.socket_body);
     }
     if (hasEagle) {
-      handles.wings.push(this.attachEagleWings(sockets.socket_back, hasTurtle, false));
+      handles.wings.push(this.attachEagleWings(sockets.socket_back, hasTurtle, false, false));
+    }
+    if (hasIceEagle) {
+      handles.wings.push(this.attachEagleWings(sockets.socket_back, hasTurtle, hasEagle, true));
     }
     if (hasOwl) {
-      handles.wings.push(this.attachOwlWings(sockets.socket_back, hasTurtle, hasEagle));
+      handles.wings.push(this.attachOwlWings(sockets.socket_back, hasTurtle, hasEagle || hasIceEagle));
     }
 
-    // --- socket_arms (priority order: Gorilla/Bear/Tiger cleanly offset if combined) ---
+    // --- socket_arms (priority order: Gorilla/PolarBear/Bear/Tiger cleanly offset if combined) ---
     if (hasGorilla) {
       handles.arms.push(this.attachGorillaArms(sockets.socket_arms));
     }
+    if (hasPolarBear) {
+      handles.arms.push(this.attachBearArms(sockets.socket_arms, hasGorilla, true));
+    }
     if (hasBear) {
-      handles.arms.push(this.attachBearArms(sockets.socket_arms, hasGorilla));
+      handles.arms.push(this.attachBearArms(sockets.socket_arms, hasGorilla || hasPolarBear, false));
     }
     if (hasTiger) {
-      handles.arms.push(this.attachTigerArms(sockets.socket_arms, hasBear || hasGorilla));
+      handles.arms.push(this.attachTigerArms(sockets.socket_arms, hasBear || hasPolarBear || hasGorilla));
     }
 
     // --- socket_tail ---
@@ -149,7 +162,10 @@ export class ChimeraRigBuilder {
       handles.swayTails.push(this.attachCobraTail(sockets.socket_tail, hasScorpion, tailSlotIndex++));
     }
     if (hasFox) {
-      handles.swayTails.push(this.attachFoxTail(sockets.socket_tail, hasScorpion, tailSlotIndex++));
+      handles.swayTails.push(this.attachFoxTail(sockets.socket_tail, hasScorpion, tailSlotIndex++, false));
+    }
+    if (hasArcticFox) {
+      handles.swayTails.push(this.attachFoxTail(sockets.socket_tail, hasScorpion, tailSlotIndex++, true));
     }
 
     return handles;
@@ -403,13 +419,14 @@ export class ChimeraRigBuilder {
     socket.add(group);
   }
 
-  private attachWolfHead(socket: THREE.Group): void {
+  private attachWolfHead(socket: THREE.Group, frosty = false): void {
     const group = new THREE.Group();
-    const furGray = this.createMat(0x6d7682, { surface: 'fur', roughness: 0.84 });
-    const furLight = this.createMat(0xcbd5e1, { surface: 'fur', roughness: 0.86 });
+    const furGray = this.createMat(frosty ? 0xdbeafe : 0x6d7682, { surface: 'fur', roughness: 0.84 });
+    const furLight = this.createMat(frosty ? 0xf8fafc : 0xcbd5e1, { surface: 'fur', roughness: 0.86 });
     const darkNose = this.createMat(0x1e242c, { roughness: 0.32 });
-    const fangWhite = this.createMat(0xf8fafc, { roughness: 0.28 });
-    const eyeAmber = this.createMat(0xf59e0b, { emissive: 0xf59e0b, emissiveIntensity: 0.7, roughness: 0.22 });
+    const fangWhite = this.createMat(frosty ? 0xe0f2fe : 0xf8fafc, { roughness: 0.28 });
+    const eyeCol = frosty ? 0x38bdf8 : 0xf59e0b;
+    const eyeAmber = this.createMat(eyeCol, { emissive: eyeCol, emissiveIntensity: 0.75, roughness: 0.22 });
 
     group.add(
       this.makeMesh(new THREE.CapsuleGeometry(0.11, 0.2, 6, 10), furGray, [0, -0.22, 0.25], [Math.PI / 2, 0, 0]),
@@ -480,10 +497,11 @@ export class ChimeraRigBuilder {
     socket: THREE.Group,
     hasTurtleShell: boolean,
     lowerTier: boolean,
+    frosty = false,
   ): [THREE.Group, THREE.Group] {
-    const wingDark = this.createMat(0x6c462b, { surface: 'feathers', roughness: 0.76, bumpScale: 0.1 });
-    const wingTip = this.createMat(0x3f2616, { surface: 'feathers', roughness: 0.8, bumpScale: 0.1 });
-    const wingCream = this.createMat(0xf0dfc2, { surface: 'feathers', roughness: 0.76, bumpScale: 0.08 });
+    const wingDark = this.createMat(frosty ? 0xbce3f7 : 0x6c462b, { surface: 'feathers', roughness: frosty ? 0.48 : 0.76, bumpScale: 0.1 });
+    const wingTip = this.createMat(frosty ? 0x0284c7 : 0x3f2616, { surface: 'feathers', roughness: frosty ? 0.36 : 0.8, emissive: frosty ? 0x0369a1 : 0x000000, emissiveIntensity: frosty ? 0.25 : 0, bumpScale: 0.1 });
+    const wingCream = this.createMat(frosty ? 0xf8fafc : 0xf0dfc2, { surface: 'feathers', roughness: 0.72, bumpScale: 0.08 });
 
     const rootX = hasTurtleShell ? 0.56 : 0.24;
     const rootZ = hasTurtleShell ? -0.2 : -0.08;
@@ -552,15 +570,15 @@ export class ChimeraRigBuilder {
     return [buildArm(-1), buildArm(1)];
   }
 
-  private attachBearArms(socket: THREE.Group, hasGorilla: boolean): [THREE.Group, THREE.Group] {
-    const furBrown = this.createMat(0x5d3d28, { surface: 'fur', roughness: 0.86, bumpScale: 0.1 });
-    const furTan = this.createMat(0x8c6244, { surface: 'fur', roughness: 0.84, bumpScale: 0.1 });
-    const clawBone = this.createMat(0xf1eadb, { roughness: 0.3 });
+  private attachBearArms(socket: THREE.Group, hasHeavier: boolean, frosty = false): [THREE.Group, THREE.Group] {
+    const furBrown = this.createMat(frosty ? 0xeef6fc : 0x5d3d28, { surface: 'fur', roughness: 0.84, bumpScale: 0.1 });
+    const furTan = this.createMat(frosty ? 0xbae6fd : 0x8c6244, { surface: 'fur', roughness: 0.76, bumpScale: 0.1 });
+    const clawBone = this.createMat(frosty ? 0x38bdf8 : 0xf1eadb, { roughness: 0.24, emissive: frosty ? 0x0284c7 : 0x000000, emissiveIntensity: frosty ? 0.35 : 0 });
 
     const buildBearArm = (side: -1 | 1): THREE.Group => {
       const pivot = new THREE.Group();
-      pivot.position.set(side * (hasGorilla ? 0.48 : 0.42), 0.04, 0);
-      if (!hasGorilla) {
+      pivot.position.set(side * (hasHeavier ? 0.48 : 0.42), 0.04, 0);
+      if (!hasHeavier) {
         pivot.add(
           this.makeMesh(new THREE.SphereGeometry(0.22, 12, 10), furBrown, [side * 0.04, -0.02, 0], [0, 0, 0], [1.1, 1.0, 1.1]),
           this.makeMesh(new THREE.CapsuleGeometry(0.14, 0.24, 6, 12), furBrown, [side * 0.04, -0.22, 0]),
@@ -682,12 +700,12 @@ export class ChimeraRigBuilder {
     return pivot;
   }
 
-  /** Rubah Hutan (socket_tail): big fluffy organic russet-orange & white-tipped fox brush tail. */
-  private attachFoxTail(socket: THREE.Group, hasScorpion: boolean, idx: number): THREE.Group {
+  /** Rubah Hutan / Rubah Arktik (socket_tail): big fluffy russet-orange or icy-white brush tail. */
+  private attachFoxTail(socket: THREE.Group, hasScorpion: boolean, idx: number, frosty = false): THREE.Group {
     const pivot = new THREE.Group();
     pivot.position.set(0, (hasScorpion ? -0.16 : -0.04) - idx * 0.08, -0.06);
-    const orange = this.createMat(0xd96827, { surface: 'fur', roughness: 0.86, bumpScale: 0.1 });
-    const whiteTip = this.createMat(0xfaf0e6, { surface: 'fur', roughness: 0.88, bumpScale: 0.08 });
+    const orange = this.createMat(frosty ? 0xeef6fc : 0xd96827, { surface: 'fur', roughness: 0.84, bumpScale: 0.1 });
+    const whiteTip = this.createMat(frosty ? 0x7dd3fc : 0xfaf0e6, { surface: 'fur', roughness: 0.72, emissive: frosty ? 0x0284c7 : 0x000000, emissiveIntensity: frosty ? 0.25 : 0, bumpScale: 0.08 });
 
     pivot.add(
       this.makeMesh(new THREE.SphereGeometry(0.22, 14, 12), orange, [0, 0.02, -0.34], [0.1, 0, 0], [0.95, 0.9, 1.75]),

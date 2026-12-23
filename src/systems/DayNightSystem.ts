@@ -135,6 +135,10 @@ export class DayNightSystem {
   private currentPhase: DayPhase = 'day';
   private nightIntensity = 0;
   private envIntensityScale = 1.0;
+  private weatherFogMult = 1.0;
+  private weatherSunDim = 1.0;
+  private lightningFlash = 0;
+  private eternalNightLocked = false;
   private primeShowdownActive = false;
   private primeBlend = 0;
   private worldTier = 1;
@@ -232,8 +236,29 @@ export class DayNightSystem {
     this.applyLighting();
   }
 
+  /** Receives smooth fog, cloud dimming, and lightning flash values from WeatherSystem. */
+  setWeatherLighting(fogMultiplier: number, sunDimFactor: number, lightningFlash: number): void {
+    this.weatherFogMult = Math.max(0.6, Math.min(3.5, fogMultiplier));
+    this.weatherSunDim = Math.max(0.35, Math.min(1.0, sunDimFactor));
+    this.lightningFlash = Math.max(0, Math.min(1.0, lightningFlash));
+  }
+
+  /** Locks the clock to deep night for Daily Challenge "Malam Abadi". */
+  setEternalNight(locked: boolean): void {
+    this.eternalNightLocked = locked;
+    if (locked) {
+      this.timeOfDay = 0.9;
+      this.applyLighting();
+      this.checkPhaseChange(true);
+    }
+  }
+
   update(dt: number, playerPos: THREE.Vector3): void {
-    this.timeOfDay = (this.timeOfDay + dt / FULL_DAY_SECONDS) % 1;
+    if (this.eternalNightLocked) {
+      this.timeOfDay = 0.9;
+    } else {
+      this.timeOfDay = (this.timeOfDay + dt / FULL_DAY_SECONDS) % 1;
+    }
     const targetBlend = this.primeShowdownActive ? 1 : 0;
     this.primeBlend += (targetBlend - this.primeBlend) * (1 - Math.exp(-2.2 * dt));
     this.applyLighting();
@@ -299,11 +324,21 @@ export class DayNightSystem {
       this.tmpHemiSky.lerp(this.primeHemiSky, this.primeBlend * 0.75);
     }
 
-    const sunInt = prev.sunIntensity + (next.sunIntensity - prev.sunIntensity) * alpha;
-    const hemiInt = prev.hemiIntensity + (next.hemiIntensity - prev.hemiIntensity) * alpha;
-    const fogDensity = prev.fogDensity + (next.fogDensity - prev.fogDensity) * alpha;
+    const sunInt =
+      (prev.sunIntensity + (next.sunIntensity - prev.sunIntensity) * alpha) * this.weatherSunDim +
+      this.lightningFlash * 2.2;
+    const hemiInt =
+      (prev.hemiIntensity + (next.hemiIntensity - prev.hemiIntensity) * alpha) *
+        (0.78 + 0.22 * this.weatherSunDim) +
+      this.lightningFlash * 0.9;
+    const fogDensity =
+      (prev.fogDensity + (next.fogDensity - prev.fogDensity) * alpha) * this.weatherFogMult;
     const starAlpha = prev.starAlpha + (next.starAlpha - prev.starAlpha) * alpha;
     this.nightIntensity = starAlpha;
+
+    if (this.lightningFlash > 0.02) {
+      this.tmpSky.lerp(new THREE.Color(0xd8f1ff), this.lightningFlash * 0.55);
+    }
 
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.copy(this.tmpSky);

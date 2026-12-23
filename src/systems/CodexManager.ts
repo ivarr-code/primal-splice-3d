@@ -22,6 +22,7 @@ export type AchievementId =
   | 'beast_form'
   | 'night_hunter'
   | 'boss_slayer'
+  | 'glacier_conqueror'
   | 'apex_evolution'
   | 'genetics_collector'
   | 'rival_hunter'
@@ -75,8 +76,14 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
   {
     id: 'boss_slayer',
     title: 'Penakluk Boss',
-    description: 'Kalahkan Alpha Grizzly atau Emperor Scorpion.',
+    description: 'Kalahkan salah satu Boss Bioma pulau.',
     icon: '🏆',
+  },
+  {
+    id: 'glacier_conqueror',
+    title: 'Penakluk Gletser',
+    description: 'Kalahkan Frost Mammoth penguasa Puncak Salju & Gletser.',
+    icon: '❄️',
   },
   {
     id: 'apex_evolution',
@@ -87,7 +94,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
   {
     id: 'genetics_collector',
     title: 'Kolektor Genetika',
-    description: 'Buka seluruh 20 spesies playable di DNA Codex.',
+    description: 'Buka seluruh 24 spesies playable di DNA Codex.',
     icon: '📖',
   },
   {
@@ -357,12 +364,20 @@ export class CodexManager {
             kind: 'boss',
             title: `Boss Codex: ${animal.name}`,
             subtitle: `Penguasa Zona ${animal.biomeZone} ditaklukkan!`,
-            accentColor: animal.id === 'boss_emperor_scorpion' ? '#c026d3' : '#f97316',
+            accentColor:
+              animal.id === 'boss_emperor_scorpion'
+                ? '#c026d3'
+                : animal.id === 'boss_frost_mammoth'
+                  ? '#38bdf8'
+                  : '#f97316',
           });
         }
         this.saveAndBroadcast();
       }
       this.tryUnlockAchievement('boss_slayer');
+      if (animal.id === 'boss_frost_mammoth') {
+        this.tryUnlockAchievement('glacier_conqueror');
+      }
     } else {
       const spRec = this.state.species[animal.id as SpeciesId];
       if (spRec) {

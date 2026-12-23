@@ -5,12 +5,20 @@ import {
   type AnimalData,
   type SynergyDef,
 } from '../data/animals';
-import { BIOMES, PLAYABLE_RADIUS, type BiomeConfig } from '../data/biomes';
+import {
+  BIOMES,
+  PLAYABLE_RADIUS,
+  SNOW_CENTER_ANGLE,
+  SNOW_HALF_ANGLE,
+  SNOW_MIN_RADIUS,
+  type BiomeConfig,
+} from '../data/biomes';
 import type {
   DamageKind,
   DayPhase,
   EventBus,
   SkillSlotHudState,
+  WeatherState,
   WorldPoint,
 } from '../core/EventBus';
 import type { Animal } from '../entities/Animal';
@@ -19,10 +27,14 @@ import type { RivalChimera } from '../entities/RivalChimera';
 import { formatRomanWorldTier } from '../systems/InfamySystem';
 import { formatSurvivalTime } from '../systems/LeaderboardService';
 import {
+  FROZEN_POND_CENTER_X,
+  FROZEN_POND_CENTER_Z,
+  FROZEN_POND_RADIUS,
   getLakeRadiusAtAngle,
   getRiverPolyline,
   LAKE_CENTER_X,
   LAKE_CENTER_Z,
+  SNOW_CAMPFIRES,
 } from '../world/TerrainHeight';
 
 const SLOT_LABELS = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'] as const;
@@ -97,10 +109,15 @@ export class HudOverlay {
   private readonly biomeZoneEl: HTMLElement;
   private readonly biomeNameEl: HTMLElement;
   private readonly timePillEl: HTMLElement;
+  private readonly weatherPillEl: HTMLElement;
   private readonly infamyLabelEl: HTMLElement;
   private readonly infamyFillEl: HTMLElement;
   private readonly infamyPillEl: HTMLElement;
   private readonly worldTierBadgeEl: HTMLElement;
+  private readonly dailyBadgeEl: HTMLElement;
+  private readonly coldGaugeEl: HTMLElement;
+  private readonly coldLabelEl: HTMLElement;
+  private readonly coldFillEl: HTMLElement;
 
   private readonly timerEl: HTMLElement;
   private readonly muteBtnEl: HTMLButtonElement;
@@ -230,9 +247,12 @@ export class HudOverlay {
     this.timePillEl = document.createElement('div');
     this.timePillEl.className = 'hud-panel hud-time-pill is-day';
 
-    zoneTimeRow.append(biomeBadge, this.timePillEl);
+    this.weatherPillEl = document.createElement('div');
+    this.weatherPillEl.className = 'hud-panel hud-weather-pill is-clear';
 
-    // Compact Infamy Lv.X progress bar + World Tier pill stacked cleanly below Zone/Time
+    zoneTimeRow.append(biomeBadge, this.timePillEl, this.weatherPillEl);
+
+    // Compact Infamy Lv.X progress bar + World Tier + Daily badge stacked cleanly below Zone/Time
     const infamyRow = document.createElement('div');
     infamyRow.className = 'hud-infamy-row';
 
@@ -253,12 +273,33 @@ export class HudOverlay {
     this.worldTierBadgeEl.className = 'hud-panel hud-wt-pill';
     this.worldTierBadgeEl.hidden = true;
 
-    infamyRow.append(this.infamyPillEl, this.worldTierBadgeEl);
+    this.dailyBadgeEl = document.createElement('div');
+    this.dailyBadgeEl.className = 'hud-panel hud-daily-pill';
+    this.dailyBadgeEl.textContent = '⚡ DAILY +30%';
+    this.dailyBadgeEl.hidden = true;
+
+    infamyRow.append(this.infamyPillEl, this.worldTierBadgeEl, this.dailyBadgeEl);
+
+    // Contextual Snow-Biome Cold Gauge (hidden unless coldPercent > 0)
+    this.coldGaugeEl = document.createElement('div');
+    this.coldGaugeEl.className = 'hud-panel hud-cold-gauge';
+    this.coldGaugeEl.hidden = true;
+
+    this.coldLabelEl = document.createElement('span');
+    this.coldLabelEl.className = 'cold-label';
+    this.coldLabelEl.textContent = '❄ 0%';
+
+    const coldTrack = document.createElement('div');
+    coldTrack.className = 'cold-track';
+    this.coldFillEl = document.createElement('div');
+    this.coldFillEl.className = 'cold-fill';
+    coldTrack.appendChild(this.coldFillEl);
+    this.coldGaugeEl.append(this.coldLabelEl, coldTrack);
 
     this.synergyWrapEl = document.createElement('div');
     this.synergyWrapEl.className = 'hud-synergies';
 
-    leftCol.append(statusPanel, zoneTimeRow, infamyRow, this.synergyWrapEl);
+    leftCol.append(statusPanel, zoneTimeRow, infamyRow, this.coldGaugeEl, this.synergyWrapEl);
 
     // Right column: Utility buttons + Circular Mini-Map + Auto-save indicator
     const rightCol = document.createElement('div');
@@ -475,6 +516,7 @@ export class HudOverlay {
 
     this.setBiome(initialBiome);
     this.setDayPhase('day');
+    this.setWeather('clear', false);
     this.setHealth(100, 100);
     this.setXp(0);
     this.setDnaSlots([null, null, null, null, null]);
@@ -483,6 +525,10 @@ export class HudOverlay {
     this.unsubscribers.push(
       events.on('biome:changed', ({ biome }) => this.setBiome(biome)),
       events.on('time:phaseChanged', ({ phase }) => this.setDayPhase(phase)),
+      events.on('weather:changed', ({ weather, inSnow }) => this.setWeather(weather, inSnow)),
+      events.on('player:coldChanged', ({ coldPercent, isFrozenDebuff, warming }) =>
+        this.setColdGauge(coldPercent, isFrozenDebuff, warming),
+      ),
       events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
       events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
       events.on('player:dnaChanged', ({ slots, apexIds }) => this.setDnaSlots(slots, apexIds)),
@@ -529,6 +575,46 @@ export class HudOverlay {
     this.timePillEl.classList.add(`is-${phase}`);
     const nightTag = phase === 'night' ? ' <span class="night-xp-chip">+25% XP</span>' : '';
     this.timePillEl.innerHTML = `<span class="time-icon">${info.icon}</span><span>${info.label}</span>${nightTag}`;
+  }
+
+  setWeather(weather: WeatherState, inSnow: boolean): void {
+    this.weatherPillEl.classList.remove('is-clear', 'is-fog', 'is-storm', 'is-blizzard');
+    if (weather === 'storm' && inSnow) {
+      this.weatherPillEl.classList.add('is-blizzard');
+      this.weatherPillEl.textContent = '❄ Badai Salju';
+    } else if (weather === 'storm') {
+      this.weatherPillEl.classList.add('is-storm');
+      this.weatherPillEl.textContent = '⛈ Badai';
+    } else if (weather === 'fog') {
+      this.weatherPillEl.classList.add('is-fog');
+      this.weatherPillEl.textContent = '🌫 Kabut';
+    } else {
+      this.weatherPillEl.classList.add('is-clear');
+      this.weatherPillEl.textContent = inSnow ? '❄ Salju' : '☁ Cerah';
+    }
+  }
+
+  setDailyChallengeBadge(active: boolean, modTooltip = ''): void {
+    this.dailyBadgeEl.hidden = !active;
+    if (modTooltip) {
+      this.dailyBadgeEl.title = modTooltip;
+    }
+  }
+
+  setColdGauge(coldPercent: number, isFrozenDebuff: boolean, warming: boolean): void {
+    if (coldPercent <= 0) {
+      this.coldGaugeEl.hidden = true;
+      return;
+    }
+    this.coldGaugeEl.hidden = false;
+    this.coldGaugeEl.classList.toggle('is-frozen', isFrozenDebuff);
+    this.coldGaugeEl.classList.toggle('is-warming', warming && !isFrozenDebuff);
+    this.coldFillEl.style.width = `${Math.min(100, coldPercent)}%`;
+    this.coldLabelEl.textContent = isFrozenDebuff
+      ? '🥶 BEKU (-15% SPD)'
+      : warming
+        ? `🔥 Hangat ${coldPercent}%`
+        : `❄ Dingin ${coldPercent}%`;
   }
 
   setGameplayVisible(visible: boolean): void {
@@ -680,7 +766,7 @@ export class HudOverlay {
     }
 
     if (!boss || !boss.alive) {
-      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-prime');
+      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-prime', 'is-ice');
       this.bossDnaRowEl.hidden = true;
       return;
     }
@@ -688,8 +774,10 @@ export class HudOverlay {
     const pct = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
     const widthStr = `${pct.toFixed(1)}%`;
     const isEmperor = boss.data.id === 'boss_emperor_scorpion';
+    const isMammoth = boss.data.id === 'boss_frost_mammoth';
     this.bossBarEl.classList.remove('is-rival', 'is-prime');
     this.bossBarEl.classList.toggle('is-purple', isEmperor);
+    this.bossBarEl.classList.toggle('is-ice', isMammoth);
     this.bossTagEl.textContent = 'BOSS';
     this.bossNameEl.textContent = boss.data.name;
     this.bossHpTextEl.textContent = `${Math.ceil(boss.hp)} / ${boss.maxHp}`;
@@ -905,6 +993,40 @@ export class HudOverlay {
     drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
     drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
 
+    // Northern Snow & Glacier sector wedge (r: 115..240) + Frozen Pond + Warm Campfires
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, PLAYABLE_RADIUS * scale, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE);
+    ctx.arc(cx, cy, SNOW_MIN_RADIUS * scale, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, true);
+    ctx.closePath();
+    ctx.fillStyle = '#dceef9';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Frozen glacial pond marker
+    ctx.beginPath();
+    ctx.arc(
+      cx + FROZEN_POND_CENTER_X * scale,
+      cy + FROZEN_POND_CENTER_Z * scale,
+      FROZEN_POND_RADIUS * scale,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fill();
+
+    // 3 Warm Campfire markers (tiny warm orange beacon dots)
+    for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
+      const cf = SNOW_CAMPFIRES[i];
+      ctx.beginPath();
+      ctx.arc(cx + cf.x * scale, cy + cf.z * scale, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#fb923c';
+      ctx.fill();
+    }
+    ctx.restore();
+
     // Clip freshwater features cleanly to the island circle
     ctx.save();
     ctx.beginPath();
@@ -959,7 +1081,12 @@ export class HudOverlay {
       const my = cy + a.position.z * scale;
 
       if (a.data.isBoss) {
-        const bossColor = a.data.id === 'boss_emperor_scorpion' ? '#c026d3' : '#f97316';
+        const bossColor =
+          a.data.id === 'boss_emperor_scorpion'
+            ? '#c026d3'
+            : a.data.id === 'boss_frost_mammoth'
+              ? '#38bdf8'
+              : '#f97316';
         ctx.beginPath();
         ctx.arc(mx, my, bossPulse, 0, Math.PI * 2);
         ctx.fillStyle = bossColor;

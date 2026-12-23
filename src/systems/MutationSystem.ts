@@ -48,6 +48,7 @@ export class MutationSystem {
   private pendingIncoming: AnimalData | null = null;
   private pendingIncomingIsApex = false;
   private worldTier = 1;
+  private dailyScoreMultiplier = 1.0;
   private mutagenPowerBonus = 0;
   private currentEval: MutationEvaluation;
 
@@ -92,6 +93,21 @@ export class MutationSystem {
     this.worldTier = Math.max(1, Math.floor(worldTier));
     this.mutagenPowerBonus = Math.max(0, Math.round(mutagenPowerBonus));
     this.rebuildAndBroadcast(false, null);
+  }
+
+  /** Applies the +30% Daily Challenge score multiplier (1.3 when Daily run active, else 1.0). */
+  setDailyScoreMultiplier(mult: number): void {
+    this.dailyScoreMultiplier = Math.max(1.0, mult);
+    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
+    this.events.emit('mutation:changed', {
+      activeDNA: [...this.activeDNA],
+      stats: this.currentEval.stats,
+      activeSynergies: this.currentEval.synergies,
+      powerScore: this.currentEval.powerScore,
+      visualScale: this.currentEval.visualScale,
+      cameraScale: this.currentEval.cameraScale,
+      skillSlots: this.currentEval.skillSlots,
+    });
   }
 
   addMutagenPowerBonus(delta: number): void {
@@ -160,6 +176,10 @@ export class MutationSystem {
     let waterRegenRate = 0;
     let nightDamagePct = 0;
     let lifestealPct = 0;
+    let coldResist = false;
+    let snowSpeedBonus = 0;
+    let chillOnHit = false;
+    let bonusDamageVsSlowed = 0;
     let powerScore = 0;
 
     for (let i = 0; i < dnaList.length; i++) {
@@ -176,6 +196,7 @@ export class MutationSystem {
       waterSpeedBonus += (b.waterSpeedPct ?? 0) * mult;
       nightDamagePct += (b.nightDamagePct ?? 0) * mult;
       if (animal.amphibious) isAmphibious = true;
+      if (animal.coldResist) coldResist = true;
       powerScore += animal.powerValue + (isApex ? APEX_POWER_BONUS : 0);
     }
 
@@ -227,6 +248,15 @@ export class MutationSystem {
           nightDamagePct += 0.35;
           lifestealPct = Math.max(lifestealPct, 0.08);
           break;
+        case 'winter_monarch':
+          coldResist = true;
+          armorPct += 0.2;
+          chillOnHit = true;
+          break;
+        case 'frostbite_stalker':
+          snowSpeedBonus += 0.18;
+          bonusDamageVsSlowed += 0.25;
+          break;
         case 'apex_chimera':
           allStatsMult = 1.15;
           break;
@@ -256,7 +286,9 @@ export class MutationSystem {
 
     powerScore += dnaList.length * 30;
     const totalPowerScore = Math.round(
-      (powerScore + this.mutagenPowerBonus) * getWorldTierScoreMultiplier(this.worldTier),
+      (powerScore + this.mutagenPowerBonus) *
+        getWorldTierScoreMultiplier(this.worldTier) *
+        this.dailyScoreMultiplier,
     );
 
     // Pick up to 3 active skills: highest tier first, then Apex, then most recently acquired
@@ -288,6 +320,10 @@ export class MutationSystem {
         waterRegenRate,
         nightDamageMult: 1 + nightDamagePct,
         lifestealPct,
+        coldResist,
+        snowSpeedBonus,
+        chillOnHit,
+        bonusDamageVsSlowed,
       },
       synergies: activeSynergies,
       powerScore: totalPowerScore,
@@ -581,9 +617,9 @@ export class MutationSystem {
 
   private resolveDominantAttackStyle(): MutationAttackStyle {
     const ids = new Set(this.activeDNA.map((d) => d.id));
-    if (ids.has('bear') || ids.has('gorilla') || ids.has('tiger') || ids.has('lion')) return 'bear';
+    if (ids.has('bear') || ids.has('polar_bear') || ids.has('gorilla') || ids.has('tiger') || ids.has('lion')) return 'bear';
     if (ids.has('scorpion') || ids.has('cobra') || ids.has('komodo')) return 'venom';
-    if (ids.has('wolf') || ids.has('deer') || ids.has('boar') || ids.has('panther') || ids.has('crocodile')) {
+    if (ids.has('wolf') || ids.has('snow_wolf') || ids.has('deer') || ids.has('boar') || ids.has('panther') || ids.has('crocodile')) {
       return 'feral';
     }
     return 'human';

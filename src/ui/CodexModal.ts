@@ -59,13 +59,21 @@ const SYNERGY_HINTS: Readonly<Record<SynergyId, { hint: string; pair: string }>>
     hint: 'Gabungkan pemburu malam reruntuhan dengan predator bayangan/kawah.',
     pair: 'Burung Hantu + (Macan Kumbang atau Komodo Kawah)',
   },
+  winter_monarch: {
+    hint: 'Gabungkan penguasa Puncak Salju Tier 3 dengan predator kutub Tier 2.',
+    pair: 'Beruang Kutub + (Serigala Salju atau Elang Es)',
+  },
+  frostbite_stalker: {
+    hint: 'Gabungkan pelari cepat sektor salju dengan pemburu lincah bayangan/udara.',
+    pair: 'Rubah Arktik + (Macan Kumbang atau Elang Es)',
+  },
   apex_chimera: {
     hint: 'Kuasai puncak rantai makanan Zona 3 dengan 5 slot mutasi penuh.',
     pair: 'Kalajengking Apex + 5/5 Slot DNA Penuh',
   },
 };
 
-function getBiomeLabel(zone: 1 | 2 | 3): string {
+function getBiomeLabel(zone: 1 | 2 | 3 | 4): string {
   const b = BIOMES[zone - 1];
   return b ? `Zona ${b.zoneIndex}: ${b.name}` : `Zona ${zone}`;
 }

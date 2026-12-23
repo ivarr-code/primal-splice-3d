@@ -22,6 +22,8 @@ export interface ScoreCardInput {
   readonly codexPercent: number;
   readonly isVictory?: boolean;
   readonly worldTier?: number;
+  readonly isDailyChallenge?: boolean;
+  readonly dailyModifierLabels?: readonly string[];
 }
 
 function drawRoundedRect(
@@ -96,17 +98,21 @@ export async function generateScoreCardBlob(input: ScoreCardInput): Promise<Blob
   ctx.font = '900 72px Inter, Segoe UI, sans-serif';
   ctx.fillText('PRIMAL SPLICE', W / 2, 186);
 
-  const hasBanner = Boolean(input.isVictory || input.isNewRecord);
+  const hasBanner = Boolean(input.isVictory || input.isNewRecord || input.isDailyChallenge);
   if (hasBanner) {
     const wtRoman = formatRomanWorldTier(input.worldTier ?? 1);
     const label = input.isVictory
-      ? `👑 APEX VICTOR • WORLD TIER ${wtRoman}`
-      : input.rank === 1
-        ? '★ REKOR BARU #1!'
-        : input.rank !== null
-          ? `★ REKOR BARU! (#${input.rank})`
-          : '★ REKOR BARU!';
-    const badgeW = input.isVictory ? 560 : 380;
+      ? input.isDailyChallenge
+        ? `⚡ DAILY VICTOR • WORLD TIER ${wtRoman}`
+        : `👑 APEX VICTOR • WORLD TIER ${wtRoman}`
+      : input.isDailyChallenge
+        ? `⚡ DAILY CHALLENGE (+30% SKOR)`
+        : input.rank === 1
+          ? '★ REKOR BARU #1!'
+          : input.rank !== null
+            ? `★ REKOR BARU! (#${input.rank})`
+            : '★ REKOR BARU!';
+    const badgeW = input.isVictory || input.isDailyChallenge ? 580 : 380;
     drawRoundedRect(ctx, W / 2 - badgeW / 2, 210, badgeW, 56, 28);
     const badgeGrad = ctx.createLinearGradient(W / 2 - badgeW / 2, 210, W / 2 + badgeW / 2, 266);
     badgeGrad.addColorStop(0, input.isVictory ? '#d97706' : '#f59e0b');

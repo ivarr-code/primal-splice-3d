@@ -53,6 +53,7 @@ const BIOME_DUST_COLORS: Readonly<Record<BiomeId, number>> = {
   meadow: 0x9fc470,
   pine_forest: 0x7a654f,
   crater_desert: 0xc97b4b,
+  snow: 0xdbeafe,
 };
 
 function buildCrescentGeometry(innerR: number, outerR: number, arcDeg: number): THREE.BufferGeometry {

@@ -178,7 +178,9 @@ export class AnimalAudioSystem {
         ? 'bear'
         : req.animalId === 'boss_emperor_scorpion'
           ? 'scorpion'
-          : (req.animalId as SpeciesId);
+          : req.animalId === 'boss_frost_mammoth'
+            ? 'polar_bear'
+            : (req.animalId as SpeciesId);
 
     const pitchVar = (0.93 + Math.random() * 0.14) * (isBoss ? 0.72 : 1.0);
     let durationSec = 1.2;
@@ -310,13 +312,16 @@ export class AnimalAudioSystem {
 
       // Canines: resonant pitch-glide wolf howl & crisp fox yip-bark
       case 'wolf':
+      case 'snow_wolf':
         return this.synthPitchGlide(dest, 'triangle', [255 * pitch, 435 * pitch, 315 * pitch], 1.15, 620, 0.36);
       case 'fox':
+      case 'arctic_fox':
         this.synthPitchGlide(dest, 'triangle', [560 * pitch, 840 * pitch, 460 * pitch], 0.22, 1200, 0.3, 0);
         return this.synthPitchGlide(dest, 'triangle', [520 * pitch, 790 * pitch, 420 * pitch], 0.24, 1150, 0.28, 0.26) + 0.26;
 
       // Heavy Brutes: sub-bass chest grunts, bellows & nasal snorts
       case 'bear':
+      case 'polar_bear':
         return this.synthFormantRoar(dest, 98 * pitch, 62 * pitch, 240, 620, 26, 0.88, 0.54);
       case 'gorilla':
         this.synthFormantRoar(dest, 112 * pitch, 78 * pitch, 260, 680, 24, 0.34, 0.46, 0);
@@ -345,6 +350,7 @@ export class AnimalAudioSystem {
 
       // Birds: piercing eagle cry & rhythmic nocturnal owl hoot
       case 'eagle':
+      case 'ice_eagle':
         return this.synthPitchGlide(dest, 'sine', [2250 * pitch, 3050 * pitch, 1680 * pitch], 0.68, 3600, 0.28);
       case 'owl':
         this.synthPitchGlide(dest, 'sine', [430 * pitch, 415 * pitch, 395 * pitch], 0.22, 700, 0.28, 0);

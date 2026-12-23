@@ -12,6 +12,7 @@ import { AudioSystem } from '../systems/AudioSystem';
 import { CameraRig } from '../systems/CameraRig';
 import { CodexManager } from '../systems/CodexManager';
 import { CombatSystem } from '../systems/CombatSystem';
+import { DailyChallengeManager } from '../systems/DailyChallengeManager';
 import { DayNightSystem, DEFAULT_START_TIME_OF_DAY } from '../systems/DayNightSystem';
 import { formatRomanWorldTier, InfamySystem } from '../systems/InfamySystem';
 import { LeaderboardService, sanitizePlayerName, type SubmitRunResult } from '../systems/LeaderboardService';
@@ -20,6 +21,8 @@ import { MutationSystem } from '../systems/MutationSystem';
 import { RivalAISystem } from '../systems/RivalAISystem';
 import { SaveManager } from '../systems/SaveManager';
 import { VfxSystem } from '../systems/VfxSystem';
+import { WeatherSystem } from '../systems/WeatherSystem';
+import { isInSnowBiome } from '../data/biomes';
 import { CodexModal } from '../ui/CodexModal';
 import { HudOverlay } from '../ui/HudOverlay';
 import { LeaderboardPanel } from '../ui/LeaderboardPanel';
@@ -64,7 +67,9 @@ export class GameEngine {
   readonly mutations: MutationSystem;
   readonly mutationCutscene: MutationCutscene;
   readonly codex: CodexManager;
+  readonly dailyChallenge: DailyChallengeManager;
   readonly dayNight: DayNightSystem;
+  readonly weather: WeatherSystem;
   readonly vfx: VfxSystem;
   readonly audio: AudioSystem;
   readonly saveManager: SaveManager;
@@ -170,6 +175,7 @@ export class GameEngine {
     this.audio = new AudioSystem(this.events);
     this.saveManager = new SaveManager(this.events);
     this.codex = new CodexManager(this.events);
+    this.dailyChallenge = new DailyChallengeManager();
     this.leaderboard = new LeaderboardService();
     this.playerName = this.saveManager.getPlayerName();
     this.currentSettings = this.saveManager.loadSettings();
@@ -186,6 +192,7 @@ export class GameEngine {
 
     this.entities = new EntityManager(this.scene, this.assets, this.collisions, this.events);
     this.entities.populateInitialWildlife(this.player.position);
+    this.weather = new WeatherSystem(this.scene, this.entities, this.events);
 
     // Behind-the-back TPS Camera & Input
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
@@ -259,13 +266,14 @@ export class GameEngine {
     this.victoryModal = new VictoryModal(targets.hudRoot, {
       onClaimVictory: () => this.handleClaimVictory(),
       onContinueEndless: (heirloomId) => this.handleEnterNextWorldTier(heirloomId),
-      onPlayAgain: () => this.startNewRun(),
+      onPlayAgain: () => this.startNewRun(this.dailyChallenge.isActiveRun()),
       onBackToMenu: () => this.returnToStartMenu(),
     });
 
-    // Phase 4 & 6 Start / Pause Leaderboard / Settings / Game Over Overlays
+    // Phase 4, 6 & 13 Start / Pause Leaderboard / Settings / Game Over Overlays
     this.leaderboardPanel = new LeaderboardPanel(targets.hudRoot, this.playerName, {
-      onStartNew: () => this.startNewRun(),
+      onStartNew: () => this.startNewRun(false),
+      onStartDaily: () => this.startNewRun(true),
       onContinue: () => this.continueSavedRun(),
       onOpenLeaderboard: () => void this.openMenuLeaderboard(),
       onCloseLeaderboard: () => this.closeLeaderboard(),
@@ -276,7 +284,7 @@ export class GameEngine {
         this.applySettings(this.currentSettings);
       },
       onOpenCodex: () => this.openCodexModal(),
-      onPlayAgain: () => this.startNewRun(),
+      onPlayAgain: () => this.startNewRun(this.dailyChallenge.isActiveRun()),
       onBackToMenu: () => this.returnToStartMenu(),
       onNameChange: (name) => {
         this.playerName = this.saveManager.setPlayerName(name);
@@ -379,6 +387,11 @@ export class GameEngine {
       this.events.on('player:died', () => {
         void this.handlePlayerDeath();
       }),
+      this.events.on('weather:lightningStrike', ({ x, z, radius }) => {
+        if (this.mode !== 'playing') return;
+        this.audio.playThunder();
+        this.combat.handleLightningStrike(x, z, radius);
+      }),
       this.events.on('codex:updated', ({ percent }) => {
         this.leaderboardPanel.setCodexPercent(percent);
       }),
@@ -460,6 +473,7 @@ export class GameEngine {
     this.mutations.dispose();
     this.codex.dispose();
     this.combat.dispose();
+    this.weather.dispose();
     this.vfx.dispose();
     this.dayNight.dispose();
     this.audio.dispose();
@@ -547,6 +561,7 @@ export class GameEngine {
     this.input.setCameraSensitivity(settings.cameraSensitivity);
     this.cameraRig.setShakeEnabled(settings.cameraShake);
     this.vfx.setLowGraphics(isLow);
+    this.weather.setGraphicsMode(mode);
     this.mutationCutscene.setMode(settings.cutsceneMode);
     this.audio.setVolumes(settings.bgmVolume, settings.sfxVolume, settings.voiceVolume);
 
@@ -621,20 +636,47 @@ export class GameEngine {
     this.codexOpenedFromPlaying = false;
   }
 
+  private applyDailyChallengeModifiers(isDaily: boolean): void {
+    this.dailyChallenge.setActiveRun(isDaily);
+    const eternalNight = this.dailyChallenge.hasModifier('eternal_night');
+    const extremeStorm = this.dailyChallenge.hasModifier('extreme_storm');
+    const toughPrey = this.dailyChallenge.hasModifier('tough_prey');
+    const huntedTarget = this.dailyChallenge.hasModifier('hunted_target');
+    const noPassiveRegen = this.dailyChallenge.hasModifier('no_passive_regen');
+
+    this.dayNight.setEternalNight(eternalNight);
+    this.weather.setExtremeStormLock(extremeStorm);
+    this.entities.setExtraEnemyHpMultiplier(toughPrey ? 1.4 : 1.0);
+    this.infamy.setThreatMultiplier(huntedTarget ? 2.0 : 1.0);
+    this.player.passiveRegenDisabled = noPassiveRegen;
+    this.mutations.setDailyScoreMultiplier(this.dailyChallenge.getScoreMultiplier());
+
+    const mods = this.dailyChallenge.getActiveModifiers();
+    const tooltip = mods.map((m) => `${m.icon} ${m.name}: ${m.description}`).join(' | ');
+    this.hud.setDailyChallengeBadge(isDaily, tooltip);
+  }
+
   private enterStartMenu(): void {
     this.mode = 'menu';
     this.timeScale = 1.0;
     this.audio.setBgmDucked(false);
+    this.audio.setWeatherAmbience('clear', false, false);
     this.audio.music.resetToCalm();
     this.input.setInputLocked(true);
     this.hud.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
-    this.leaderboardPanel.showStartScreen(this.saveManager.load());
+    this.leaderboardPanel.showStartScreen(
+      this.saveManager.load(),
+      this.dailyChallenge.getTodayChallenge(),
+      this.dailyChallenge.getTodayRecord(),
+    );
   }
 
   private returnToStartMenu(): void {
     this.victoryModal.hide();
     this.victorySlowMoTimer = 0;
+    this.applyDailyChallengeModifiers(false);
+    this.weather.resetForNewRun(false);
     this.entities.removeRival();
     this.dayNight.setPrimeShowdown(false);
     this.dayNight.setWorldTier(1);
@@ -646,7 +688,7 @@ export class GameEngine {
     this.enterStartMenu();
   }
 
-  private startNewRun(): void {
+  private startNewRun(isDaily = false): void {
     if (this.touchControls.isTouchDevice()) {
       void tryLockLandscape();
     }
@@ -669,12 +711,16 @@ export class GameEngine {
     this.leaderboardPanel.hideGameOver();
     this.leaderboardPanel.hideLeaderboard();
 
+    this.applyDailyChallengeModifiers(isDaily);
+    this.weather.resetForNewRun(this.dailyChallenge.hasModifier('extreme_storm'));
     this.combat.setXpMultiplier(1.0);
     this.combat.respawnPlayer();
     this.entities.repopulateForWorldTier(1, this.player.position);
     this.dayNight.setPrimeShowdown(false);
     this.dayNight.setWorldTier(1);
-    this.dayNight.setTimeOfDay(DEFAULT_START_TIME_OF_DAY);
+    if (!this.dailyChallenge.hasModifier('eternal_night')) {
+      this.dayNight.setTimeOfDay(DEFAULT_START_TIME_OF_DAY);
+    }
     this.cameraRig.resetAngles(Math.PI, 18);
     this.cameraRig.snapToTarget(this.player.position);
 
@@ -685,6 +731,14 @@ export class GameEngine {
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
+
+    if (isDaily) {
+      const mods = this.dailyChallenge.getActiveModifiers();
+      this.events.emit('hud:toast', {
+        message: `⚡ DAILY CHALLENGE (+30% SKOR): ${mods.map((m) => `${m.icon} ${m.name}`).join(' + ')}`,
+        accentColor: '#38bdf8',
+      });
+    }
   }
 
   private continueSavedRun(): void {
@@ -721,6 +775,9 @@ export class GameEngine {
     this.leaderboardPanel.hideGameOver();
     this.leaderboardPanel.hideLeaderboard();
 
+    const isDaily = Boolean(snap.isDailyChallenge);
+    this.applyDailyChallengeModifiers(isDaily);
+    this.weather.resetForNewRun(this.dailyChallenge.hasModifier('extreme_storm'));
     this.combat.resetForNewRun();
     this.combat.setXpMultiplier(this.infamy.getScoreMultiplier());
     this.mutations.setWorldTierAndMutagen(wt, snap.mutagenPowerBonus ?? 0);
@@ -729,7 +786,9 @@ export class GameEngine {
     this.entities.repopulateForWorldTier(wt, this.player.position);
     this.dayNight.setPrimeShowdown(false);
     this.dayNight.setWorldTier(wt);
-    this.dayNight.setTimeOfDay(snap.timeOfDay ?? DEFAULT_START_TIME_OF_DAY);
+    if (!this.dailyChallenge.hasModifier('eternal_night')) {
+      this.dayNight.setTimeOfDay(snap.timeOfDay ?? DEFAULT_START_TIME_OF_DAY);
+    }
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
@@ -769,14 +828,20 @@ export class GameEngine {
       apexIds: this.mutations.getApexDNAIds(),
       activeSynergies: [...this.mutations.getActiveSynergies()],
       codexPercent: this.codex.getCompletionPercent(),
+      isDailyChallenge: this.dailyChallenge.isActiveRun(),
+      dailyModifierLabels: this.dailyChallenge.getActiveModifiers().map((m) => `${m.icon} ${m.shortLabel}`),
     });
   }
 
   private formatLeaderboardPlayerName(): string {
     const wt = this.infamy.getWorldTier();
+    const isDaily = this.dailyChallenge.isActiveRun();
     const cleanBase = sanitizePlayerName(this.playerName);
-    if (wt <= 1) return cleanBase;
-    const tag = ` [WT${wt}]`;
+    const suffixParts: string[] = [];
+    if (isDaily) suffixParts.push('[D]');
+    if (wt > 1) suffixParts.push(`[WT${wt}]`);
+    if (suffixParts.length === 0) return cleanBase;
+    const tag = ` ${suffixParts.join(' ')}`;
     if (cleanBase.length + tag.length <= 24) {
       return `${cleanBase}${tag}`;
     }
@@ -785,6 +850,9 @@ export class GameEngine {
 
   private async handleClaimVictory(): Promise<SubmitRunResult> {
     this.saveManager.clear();
+    if (this.dailyChallenge.isActiveRun()) {
+      this.dailyChallenge.recordRunResult(this.mutations.getPowerScore(), this.survivalTime, true);
+    }
     const sessionId =
       this.currentRunSessionId || `vic_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     return this.leaderboard.submitRun({
@@ -870,12 +938,21 @@ export class GameEngine {
 
     // Clear active save immediately so defeated runs cannot be resumed
     this.saveManager.clear();
+    this.audio.setWeatherAmbience('clear', false, false);
+
+    const isDaily = this.dailyChallenge.isActiveRun();
+    const dailyModifierLabels = this.dailyChallenge
+      .getActiveModifiers()
+      .map((m) => `${m.icon} ${m.shortLabel}`);
 
     const dnaIds = this.mutations.getActiveDNA().map((d) => d.id);
     const apexIds = this.mutations.getApexDNAIds();
     const activeSynergies = [...this.mutations.getActiveSynergies()];
     const codexPercent = this.codex.getCompletionPercent();
     const powerScore = this.mutations.getPowerScore();
+    if (isDaily) {
+      this.dailyChallenge.recordRunResult(powerScore, this.survivalTime, false);
+    }
     const sessionId =
       this.currentRunSessionId || `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -890,6 +967,8 @@ export class GameEngine {
       apexIds,
       activeSynergies,
       codexPercent,
+      isDailyChallenge: isDaily,
+      dailyModifierLabels,
     });
 
     const submitResult = await this.leaderboard.submitRun({
@@ -913,6 +992,8 @@ export class GameEngine {
         apexIds,
         activeSynergies,
         codexPercent,
+        isDailyChallenge: isDaily,
+        dailyModifierLabels,
         submitResult,
       });
     }
@@ -946,6 +1027,7 @@ export class GameEngine {
       threatPoints: this.infamy.getThreatPoints(),
       rivalKills: this.infamy.getRivalKills(),
       mutagenPowerBonus: this.mutations.getMutagenPowerBonus(),
+      isDailyChallenge: this.dailyChallenge.isActiveRun(),
       timestamp: Date.now(),
     });
   }
@@ -1058,8 +1140,17 @@ export class GameEngine {
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     } else {
+      this.weather.update(
+        simDt,
+        this.player.position,
+        this.mode === 'playing' && !this.player.isDead && !this.mutations.isPurgeModalOpen(),
+        this.elapsedSeconds,
+      );
+      const wf = this.weather.getLightingFrame();
+      this.dayNight.setWeatherLighting(wf.fogMultiplier, wf.sunDimFactor, wf.lightningFlash);
       this.dayNight.update(simDt, this.player.position);
       this.dayNight.getLightOffset(this.sunOffset);
+      this.world.setWetness(wf.wetness);
 
       this.input.getMoveVector(this.moveBuffer);
       if (this.mode === 'playing') {
@@ -1070,13 +1161,17 @@ export class GameEngine {
         }
       }
 
+      const coldMult = this.dailyChallenge.hasModifier('deep_freeze') ? 1.8 : 1.0;
+      this.player.updateColdGauge(simDt, isNight, this.weather.isStorm(), coldMult);
       this.player.update(simDt, this.moveBuffer, cameraYaw);
       this.animalAI.update(
         simDt,
         this.player,
         (animal) => this.combat.handleAnimalAttackPlayer(animal),
-        (boss, cx, cz, r) => this.combat.handleBossAoeDetonate(boss, cx, cz, r),
+        (boss, cx, cz, r, overrideAoe) =>
+          this.combat.handleBossAoeDetonate(boss, cx, cz, r, overrideAoe),
         isNight,
+        this.weather.isFog(),
       );
       this.rivalAI.update(simDt, this.player, {
         onRivalMeleeStrike: (r, mult) => this.combat.handleRivalMeleeStrike(r, mult),
@@ -1117,6 +1212,11 @@ export class GameEngine {
     this.audio.setRivalEncounter(this.mode === 'playing' && rivalInDuelRange);
 
     this.cameraRig.update(dt, this.player.position);
+    this.audio.setWeatherAmbience(
+      this.weather.getWeather(),
+      isInSnowBiome(this.player.position.x, this.player.position.z),
+      this.mode === 'playing' && !this.player.isDead,
+    );
     this.audio.update(
       dt,
       this.player.position,

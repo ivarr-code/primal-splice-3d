@@ -31,6 +31,8 @@ export interface VictorySummaryData {
   readonly apexIds: readonly AnimalId[];
   readonly activeSynergies: readonly SynergyDef[];
   readonly codexPercent: number;
+  readonly isDailyChallenge?: boolean;
+  readonly dailyModifierLabels?: readonly string[];
 }
 
 export interface VictoryModalCallbacks {
@@ -323,6 +325,8 @@ export class VictoryModal {
       codexPercent: this.summary.codexPercent,
       isVictory: true,
       worldTier: this.summary.worldTier,
+      isDailyChallenge: this.summary.isDailyChallenge,
+      dailyModifierLabels: this.summary.dailyModifierLabels,
     };
   }
 

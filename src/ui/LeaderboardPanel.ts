@@ -6,6 +6,7 @@ import {
   type LeaderboardSource,
   type SubmitRunResult,
 } from '../systems/LeaderboardService';
+import type { DailyChallengeInfo, DailyRecord } from '../systems/DailyChallengeManager';
 import type { SaveSnapshot } from '../systems/SaveManager';
 import {
   copyScoreText,
@@ -15,6 +16,7 @@ import {
 
 export interface LeaderboardPanelCallbacks {
   onStartNew: () => void;
+  onStartDaily: () => void;
   onContinue: () => void;
   onOpenLeaderboard: () => void;
   onCloseLeaderboard: () => void;
@@ -37,6 +39,8 @@ export interface RunSummaryData {
   readonly apexIds: readonly AnimalId[];
   readonly activeSynergies: readonly SynergyDef[];
   readonly codexPercent: number;
+  readonly isDailyChallenge?: boolean;
+  readonly dailyModifierLabels?: readonly string[];
   readonly submitResult?: SubmitRunResult;
 }
 
@@ -104,6 +108,9 @@ export class LeaderboardPanel {
   private readonly continueBtnEl: HTMLButtonElement;
   private readonly continueMetaEl: HTMLElement;
   private readonly startNewBtnEl: HTMLButtonElement;
+  private readonly startDailyBtnEl: HTMLButtonElement;
+  private readonly dailyModsEl: HTMLElement;
+  private readonly dailyBestEl: HTMLElement;
   private readonly startRankBtnEl: HTMLButtonElement;
   private readonly startSettingsBtnEl: HTMLButtonElement;
   private readonly startCodexBtnEl: HTMLButtonElement;
@@ -217,6 +224,24 @@ export class LeaderboardPanel {
     this.startNewBtnEl.textContent = 'Mulai Baru';
     this.startNewBtnEl.addEventListener('click', () => this.callbacks.onStartNew());
 
+    // Compact Daily Challenge button beside/below Mulai Baru with today's 2 modifiers & local best
+    this.startDailyBtnEl = document.createElement('button');
+    this.startDailyBtnEl.type = 'button';
+    this.startDailyBtnEl.className = 'menu-btn menu-btn--daily';
+    const dailyHead = document.createElement('span');
+    dailyHead.className = 'daily-btn-head';
+    dailyHead.innerHTML = '<span>⚡ Daily Challenge</span><span class="daily-bonus-chip">+30% SKOR</span>';
+    this.dailyModsEl = document.createElement('span');
+    this.dailyModsEl.className = 'daily-btn-mods';
+    this.dailyBestEl = document.createElement('span');
+    this.dailyBestEl.className = 'menu-btn-meta';
+    this.startDailyBtnEl.append(dailyHead, this.dailyModsEl, this.dailyBestEl);
+    this.startDailyBtnEl.addEventListener('click', () => this.callbacks.onStartDaily());
+
+    const primaryRow = document.createElement('div');
+    primaryRow.className = 'start-primary-row';
+    primaryRow.append(this.startNewBtnEl, this.startDailyBtnEl);
+
     const secondaryRow = document.createElement('div');
     secondaryRow.className = 'start-secondary-row';
 
@@ -239,7 +264,7 @@ export class LeaderboardPanel {
     this.startCodexBtnEl.addEventListener('click', () => this.callbacks.onOpenCodex());
 
     secondaryRow.append(this.startRankBtnEl, this.startSettingsBtnEl);
-    actions.append(this.continueBtnEl, this.startNewBtnEl, this.startCodexBtnEl, secondaryRow);
+    actions.append(this.continueBtnEl, primaryRow, this.startCodexBtnEl, secondaryRow);
     startCard.append(titleWrap, nameGroup, actions);
     this.startOverlayEl.appendChild(startCard);
 
@@ -680,15 +705,32 @@ export class LeaderboardPanel {
     this.voiceValueEl.textContent = `${voicePct}%`;
   }
 
-  showStartScreen(savedRun: SaveSnapshot | null): void {
+  showStartScreen(
+    savedRun: SaveSnapshot | null,
+    dailyInfo?: DailyChallengeInfo,
+    dailyRecord?: DailyRecord,
+  ): void {
     this.hideGameOver();
     this.hideLeaderboard();
 
     if (savedRun) {
       this.continueBtnEl.style.display = 'flex';
-      this.continueMetaEl.textContent = `${savedRun.activeDNAIds.length}/5 DNA • PWR ${savedRun.powerScore} • ${formatSurvivalTime(savedRun.survivalTime)}`;
+      const dailyTag = savedRun.isDailyChallenge ? ' • ⚡DAILY' : '';
+      this.continueMetaEl.textContent = `${savedRun.activeDNAIds.length}/5 DNA • PWR ${savedRun.powerScore} • ${formatSurvivalTime(savedRun.survivalTime)}${dailyTag}`;
     } else {
       this.continueBtnEl.style.display = 'none';
+    }
+
+    if (dailyInfo) {
+      const [m1, m2] = dailyInfo.modifiers;
+      this.dailyModsEl.textContent = `${m1.icon} ${m1.shortLabel}  •  ${m2.icon} ${m2.shortLabel}`;
+      this.startDailyBtnEl.title = `${dailyInfo.dateKey}: ${m1.name} (${m1.description}) + ${m2.name} (${m2.description})`;
+    }
+    if (dailyRecord) {
+      this.dailyBestEl.textContent =
+        dailyRecord.bestPowerScore > 0
+          ? `Rekor Hari Ini: PWR ${dailyRecord.bestPowerScore} (${formatSurvivalTime(dailyRecord.bestSurvivalTime)})`
+          : `Tantangan ${dailyInfo?.dateKey ?? ''} • Belum dimainkan`;
     }
 
     this.startOverlayEl.classList.add('is-visible');
@@ -830,6 +872,8 @@ export class LeaderboardPanel {
       isNewRecord: Boolean(s.submitResult?.isNewRecord),
       rank: s.submitResult?.rank ?? null,
       codexPercent: s.codexPercent,
+      isDailyChallenge: s.isDailyChallenge,
+      dailyModifierLabels: s.dailyModifierLabels,
     };
   }
 

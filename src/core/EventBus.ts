@@ -9,6 +9,8 @@ export interface WorldPoint {
 
 export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night';
 
+export type WeatherState = 'clear' | 'fog' | 'storm';
+
 export type GraphicsMode = 'high' | 'normal' | 'low';
 
 export type CutsceneMode = 'full' | 'fast';
@@ -40,6 +42,10 @@ export interface ComputedPlayerStats {
   readonly waterRegenRate: number;
   readonly nightDamageMult: number;
   readonly lifestealPct: number;
+  readonly coldResist: boolean;
+  readonly snowSpeedBonus: number;
+  readonly chillOnHit: boolean;
+  readonly bonusDamageVsSlowed: number;
 }
 
 export interface SkillSlotHudState {
@@ -85,7 +91,7 @@ export interface GameEventMap {
   };
   'combat:bossAoe': {
     bossId: string;
-    aoeType: 'ground_slam' | 'venom_nova';
+    aoeType: 'ground_slam' | 'venom_nova' | 'glacier_stomp' | 'tusk_charge';
   };
   'animal:voice': {
     uid: number;
@@ -170,6 +176,20 @@ export interface GameEventMap {
   'time:phaseChanged': {
     phase: DayPhase;
     isNight: boolean;
+  };
+  'weather:changed': {
+    weather: WeatherState;
+    inSnow: boolean;
+  };
+  'weather:lightningStrike': {
+    x: number;
+    z: number;
+    radius: number;
+  };
+  'player:coldChanged': {
+    coldPercent: number;
+    isFrozenDebuff: boolean;
+    warming: boolean;
   };
   'settings:changed': {
     settings: GameSettings;

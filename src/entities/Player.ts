@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import type { BeastPosture } from '../data/animals';
-import { getBiomeAt, type BiomeConfig } from '../data/biomes';
+import { getBiomeAt, isInSnowBiome, type BiomeConfig } from '../data/biomes';
 import type { AssetFactory, PlayerRigParts, SocketName } from '../core/AssetFactory';
 import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
 import type { MoveVector } from '../core/InputManager';
 import type { ChimeraAnimHandles } from '../systems/ChimeraRigBuilder';
 import type { MutationAttackStyle } from '../systems/VfxSystem';
 import type { CollisionRegistry, Position2D } from '../world/CollisionRegistry';
-import { getHeight, getWaterDepth } from '../world/TerrainHeight';
+import {
+  getHeight,
+  getWaterDepth,
+  isNearWarmHeatSource,
+  isOnFrozenIce,
+} from '../world/TerrainHeight';
 
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -121,13 +126,22 @@ export class Player {
   waterRegenRate = 0;
   nightDamageMult = 1.0;
   lifestealPct = 0;
+  coldResist = false;
+  snowSpeedBonus = 0;
+  chillOnHit = false;
+  bonusDamageVsSlowed = 0;
+  passiveRegenDisabled = false;
+  coldLevel = 0;
   isDead = false;
 
   private readonly rig: PlayerRigParts;
   private readonly resolvedPos: Position2D = { x: 0, z: 0 };
   private readonly knockbackVel = new THREE.Vector2();
   private readonly dashVel = new THREE.Vector2();
+  private readonly iceVel = new THREE.Vector2();
   private _facingYaw = Math.PI;
+  private lastEmittedCold = -1;
+  private lastEmittedWarming = false;
   private walkCycle = 0;
   private idleCycle = 0;
   private currentSpeedRatio = 0;
@@ -287,6 +301,10 @@ export class Player {
     this.waterRegenRate = stats.waterRegenRate;
     this.nightDamageMult = stats.nightDamageMult;
     this.lifestealPct = stats.lifestealPct;
+    this.coldResist = stats.coldResist;
+    this.snowSpeedBonus = stats.snowSpeedBonus;
+    this.chillOnHit = stats.chillOnHit;
+    this.bonusDamageVsSlowed = stats.bonusDamageVsSlowed;
 
     if (!this.isDead) {
       if (this.maxHp > prevMax) {
@@ -466,6 +484,9 @@ export class Player {
     this.timeSinceCombat = PLAYER_REGEN_DELAY;
     this.knockbackVel.set(0, 0);
     this.dashVel.set(0, 0);
+    this.iceVel.set(0, 0);
+    this.coldLevel = 0;
+    this.emitColdState(false, true);
 
     // Snap posture immediately on restore
     Object.assign(this.poseCur, POSTURE_CONFIGS[this.posture]);
@@ -512,6 +533,9 @@ export class Player {
     this.timeSinceCombat = PLAYER_REGEN_DELAY;
     this.knockbackVel.set(0, 0);
     this.dashVel.set(0, 0);
+    this.iceVel.set(0, 0);
+    this.coldLevel = 0;
+    this.emitColdState(false, true);
 
     const startY = getHeight(0, 0);
     this.position.set(0, startY, 0);
@@ -530,6 +554,45 @@ export class Player {
       delta: 0,
     });
     this.events.emit('player:respawned', {});
+  }
+
+  /** Updates the contextual Snow-biome Cold Gauge (0..100%) with campfire warmth & frost debuff. */
+  updateColdGauge(
+    dt: number,
+    isNight: boolean,
+    isStorm: boolean,
+    coldRateMult = 1.0,
+  ): void {
+    if (this.isDead) return;
+    const inSnow = isInSnowBiome(this.position.x, this.position.z);
+    const nearFire = inSnow && isNearWarmHeatSource(this.position.x, this.position.z, 10.5);
+    const warming = nearFire || !inSnow || this.coldResist;
+
+    if (warming) {
+      const thawRate = nearFire ? 24 : this.coldResist ? 20 : 12;
+      this.coldLevel = Math.max(0, this.coldLevel - thawRate * dt);
+    } else {
+      let rise = 4.4 * coldRateMult;
+      if (isNight) rise *= 1.45;
+      if (isStorm) rise *= 1.65;
+      this.coldLevel = Math.min(100, this.coldLevel + rise * dt);
+    }
+
+    this.emitColdState(nearFire && this.coldLevel > 0.5, false);
+  }
+
+  private emitColdState(warming: boolean, force: boolean): void {
+    const rounded = Math.round(this.coldLevel);
+    if (!force && rounded === this.lastEmittedCold && warming === this.lastEmittedWarming) {
+      return;
+    }
+    this.lastEmittedCold = rounded;
+    this.lastEmittedWarming = warming;
+    this.events.emit('player:coldChanged', {
+      coldPercent: rounded,
+      isFrozenDebuff: this.coldLevel >= 99.5,
+      warming,
+    });
   }
 
   update(dt: number, input: MoveVector, cameraYaw = Math.PI): void {
@@ -571,10 +634,14 @@ export class Player {
 
     this.rig.bodyPivot.rotation.x = 0;
 
-    // Out-of-combat HP regeneration + River Sovereign water HP regen
+    // Out-of-combat HP regeneration + River Sovereign water HP regen (halted when frozen 100% or Daily No-Regen)
     this.timeSinceCombat += dt;
-    const waterRegen = this._waterDepth > 0.15 ? this.waterRegenRate : 0;
-    const baseRegen = this.timeSinceCombat >= PLAYER_REGEN_DELAY ? PLAYER_REGEN_RATE : 0;
+    const frozenDebuff = this.coldLevel >= 99.5;
+    const waterRegen = !frozenDebuff && !this.passiveRegenDisabled && this._waterDepth > 0.15 ? this.waterRegenRate : 0;
+    const baseRegen =
+      !frozenDebuff && !this.passiveRegenDisabled && this.timeSinceCombat >= PLAYER_REGEN_DELAY
+        ? PLAYER_REGEN_RATE
+        : 0;
     const totalRegen = baseRegen + waterRegen;
     if (totalRegen > 0 && this.hp < this.maxHp) {
       this.hp = Math.min(this.maxHp, this.hp + totalRegen * dt);
@@ -638,10 +705,16 @@ export class Player {
 
     let movedDist = 0;
     this._waterDepth = getWaterDepth(this.position.x, this.position.z);
+    const onIce = isOnFrozenIce(this.position.x, this.position.z);
+    const inSnow = isInSnowBiome(this.position.x, this.position.z);
+    const slipperyIce = onIce && !this.coldResist;
+    const hasIceGlide = slipperyIce && this.iceVel.lengthSq() > 0.04;
 
-    if (clampedMag > 0.01 || isDashing || hasKnockback) {
+    if (clampedMag > 0.01 || isDashing || hasKnockback || hasIceGlide) {
       const moveScale = this.attackAnimTimer > 0.12 ? 0.65 : 1.0;
       const stealthSpeedMult = this.stealthTimer > 0 ? 1.22 : 1.0;
+      const coldSpeedMult = this.coldLevel >= 99.5 ? 0.85 : 1.0;
+      const snowSynergyMult = inSnow || onIce ? 1.0 + this.snowSpeedBonus : 1.0;
       // Amphibious DNA (Frog / Crocodile / Hippo) removes shallow water drag & grants swift swim bonus!
       const waterSpeedMult =
         this._waterDepth > 0.15
@@ -650,16 +723,27 @@ export class Player {
             : 0.82
           : 1.0;
 
-      const vx =
-        (isDashing
-          ? this.dashVel.x
-          : worldMoveX * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult) +
-        this.knockbackVel.x;
-      const vz =
-        (isDashing
-          ? this.dashVel.y
-          : worldMoveZ * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult) +
-        this.knockbackVel.y;
+      const desiredVx = isDashing
+        ? this.dashVel.x
+        : worldMoveX * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
+      const desiredVz = isDashing
+        ? this.dashVel.y
+        : worldMoveZ * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
+
+      let vx: number;
+      let vz: number;
+      if (slipperyIce && !isDashing) {
+        // Gentle icy drift inertia on frozen pond when lacking Arctic coldResist DNA
+        const iceLerp = 1 - Math.exp(-3.1 * dt);
+        this.iceVel.x += (desiredVx - this.iceVel.x) * iceLerp;
+        this.iceVel.y += (desiredVz - this.iceVel.y) * iceLerp;
+        vx = this.iceVel.x + this.knockbackVel.x;
+        vz = this.iceVel.y + this.knockbackVel.y;
+      } else {
+        this.iceVel.set(desiredVx, desiredVz);
+        vx = desiredVx + this.knockbackVel.x;
+        vz = desiredVz + this.knockbackVel.y;
+      }
 
       const targetX = this.position.x + vx * dt;
       const targetZ = this.position.z + vz * dt;

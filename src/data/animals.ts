@@ -8,6 +8,7 @@ export type SpeciesId =
   | 'frog'
   | 'fox'
   | 'owl'
+  | 'arctic_fox'
   | 'turtle'
   | 'eagle'
   | 'bear'
@@ -16,23 +17,26 @@ export type SpeciesId =
   | 'tiger'
   | 'gorilla'
   | 'panther'
+  | 'snow_wolf'
+  | 'ice_eagle'
   | 'scorpion'
   | 'rhino'
   | 'hippo'
   | 'komodo'
-  | 'lion';
+  | 'lion'
+  | 'polar_bear';
 
-export type BossId = 'boss_alpha_bear' | 'boss_emperor_scorpion';
+export type BossId = 'boss_alpha_bear' | 'boss_emperor_scorpion' | 'boss_frost_mammoth';
 
 export type AnimalId = SpeciesId | BossId;
 
 export type AnimalBehavior = 'flee' | 'retaliate' | 'aggressive';
 
-export type BossAoeType = 'ground_slam' | 'venom_nova';
+export type BossAoeType = 'ground_slam' | 'venom_nova' | 'glacier_stomp';
 
 export type BeastPosture = 'humanoid' | 'quadruped' | 'hunched' | 'low_prowl' | 'agile';
 
-export type HabitatPreference = 'land' | 'water' | 'shore' | 'ruins' | 'fallen_log';
+export type HabitatPreference = 'land' | 'water' | 'shore' | 'ruins' | 'fallen_log' | 'snow';
 
 export const POSTURE_LABELS: Readonly<Record<BeastPosture, string>> = {
   humanoid: 'HUMANOID (2 KAKI)',
@@ -64,11 +68,12 @@ export interface AnimalData {
   readonly id: AnimalId;
   readonly name: string;
   readonly tier: 1 | 2 | 3;
-  readonly biomeZone: 1 | 2 | 3;
+  readonly biomeZone: 1 | 2 | 3 | 4;
   readonly behavior: AnimalBehavior;
   readonly socket: SocketName;
   readonly posture: Exclude<BeastPosture, 'humanoid'>;
   readonly amphibious?: boolean;
+  readonly coldResist?: boolean;
   readonly habitat?: HabitatPreference;
   readonly maxHp: number;
   readonly attack: number;
@@ -112,7 +117,9 @@ export type SynergyId =
   | 'river_sovereign'
   | 'apex_feline'
   | 'primal_titan'
-  | 'nightmare_hunter';
+  | 'nightmare_hunter'
+  | 'winter_monarch'
+  | 'frostbite_stalker';
 
 export interface SynergyDef {
   readonly id: SynergyId;
@@ -872,6 +879,159 @@ export const ANIMALS: readonly AnimalData[] = [
     },
     iconCode: 'SN',
   },
+  // ===================== ARCTIC / SNOW BIOME (4 Spesies Kutub) =====================
+  {
+    id: 'arctic_fox',
+    name: 'Rubah Arktik',
+    tier: 1,
+    biomeZone: 4,
+    behavior: 'flee',
+    socket: 'socket_tail',
+    posture: 'quadruped',
+    coldResist: true,
+    habitat: 'snow',
+    maxHp: 46,
+    attack: 8,
+    speed: 11.4,
+    detectRadius: 14,
+    attackRange: 1.7,
+    attackCooldown: 1.2,
+    collisionRadius: 0.48,
+    color: 0xeef6fc,
+    accentColor: 0x7dd3fc,
+    xpReward: 24,
+    spawnMinRadius: 122,
+    spawnMaxRadius: 198,
+    populationTarget: 3,
+    hoverHeight: 0,
+    powerValue: 160,
+    synergyTags: ['frost', 'agile', 'stalker'],
+    statBonuses: { speedPct: 0.22 },
+    statSummary: 'Speed +22%, Kebal Dingin & Es',
+    skillName: 'Frost Pounce',
+    skill: {
+      id: 'arctic_fox',
+      name: 'Frost Pounce',
+      shortLabel: 'Frost',
+      description: 'Dash lincah berjejak es + memperlambat musuh sekitar',
+      cooldown: 4.5,
+    },
+    iconCode: 'AF',
+  },
+  {
+    id: 'snow_wolf',
+    name: 'Serigala Salju',
+    tier: 2,
+    biomeZone: 4,
+    behavior: 'aggressive',
+    socket: 'socket_head',
+    posture: 'quadruped',
+    coldResist: true,
+    habitat: 'snow',
+    maxHp: 118,
+    attack: 22,
+    speed: 10.6,
+    detectRadius: 21,
+    attackRange: 2.3,
+    attackCooldown: 1.15,
+    collisionRadius: 0.68,
+    color: 0xdbeafe,
+    accentColor: 0x38bdf8,
+    xpReward: 54,
+    spawnMinRadius: 128,
+    spawnMaxRadius: 210,
+    populationTarget: 3,
+    hoverHeight: 0,
+    powerValue: 265,
+    synergyTags: ['frost', 'predator', 'pack'],
+    statBonuses: { attackPct: 0.28, critChance: 0.14 },
+    statSummary: 'ATK +28%, Crit +14%, Kebal Dingin',
+    skillName: 'Blizzard Howl',
+    skill: {
+      id: 'snow_wolf',
+      name: 'Blizzard Howl',
+      shortLabel: 'Howl',
+      description: 'Lolongan badai salju AoE yang memperlambat musuh sekitar',
+      cooldown: 6.5,
+    },
+    iconCode: 'SW',
+  },
+  {
+    id: 'ice_eagle',
+    name: 'Elang Es',
+    tier: 2,
+    biomeZone: 4,
+    behavior: 'aggressive',
+    socket: 'socket_back',
+    posture: 'agile',
+    coldResist: true,
+    habitat: 'snow',
+    maxHp: 108,
+    attack: 20,
+    speed: 11.2,
+    detectRadius: 23,
+    attackRange: 2.4,
+    attackCooldown: 1.25,
+    collisionRadius: 0.65,
+    color: 0xcce8f8,
+    accentColor: 0x0284c7,
+    xpReward: 56,
+    spawnMinRadius: 132,
+    spawnMaxRadius: 220,
+    populationTarget: 2,
+    hoverHeight: 1.45,
+    powerValue: 270,
+    synergyTags: ['frost', 'aerial', 'predator'],
+    statBonuses: { speedPct: 0.2, critChance: 0.12 },
+    statSummary: 'Speed +20%, Crit +12%, Kebal Dingin',
+    skillName: 'Glacial Gale',
+    skill: {
+      id: 'ice_eagle',
+      name: 'Glacial Gale',
+      shortLabel: 'Gale',
+      description: 'Proyektil angin es ke depan + ledakan slow AoE',
+      cooldown: 5.5,
+    },
+    iconCode: 'IE',
+  },
+  {
+    id: 'polar_bear',
+    name: 'Beruang Kutub',
+    tier: 3,
+    biomeZone: 4,
+    behavior: 'aggressive',
+    socket: 'socket_arms',
+    posture: 'hunched',
+    coldResist: true,
+    habitat: 'snow',
+    maxHp: 225,
+    attack: 34,
+    speed: 8.4,
+    detectRadius: 20,
+    attackRange: 2.7,
+    attackCooldown: 1.5,
+    collisionRadius: 1.05,
+    color: 0xf1f5f9,
+    accentColor: 0x93c5fd,
+    xpReward: 98,
+    spawnMinRadius: 155,
+    spawnMaxRadius: 228,
+    populationTarget: 2,
+    hoverHeight: 0,
+    powerValue: 410,
+    synergyTags: ['frost', 'heavy', 'apex'],
+    statBonuses: { maxHpFlat: 75, attackPct: 0.48, armorPct: 0.2 },
+    statSummary: 'HP +75, ATK +48%, Armor +20%, Kebal Dingin',
+    skillName: 'Permafrost Slam',
+    skill: {
+      id: 'polar_bear',
+      name: 'Permafrost Slam',
+      shortLabel: 'Freeze',
+      description: 'Hentakan cakar es AoE berat + stun/freeze ~0.8 detik',
+      cooldown: 7.2,
+    },
+    iconCode: 'PB',
+  },
 ] as const;
 
 export const BOSS_ANIMALS: readonly AnimalData[] = [
@@ -963,6 +1123,52 @@ export const BOSS_ANIMALS: readonly AnimalData[] = [
     bossAoeRadius: 7.2,
     bossThemeColor: 0xa855f7,
   },
+  {
+    id: 'boss_frost_mammoth',
+    name: 'Frost Mammoth',
+    tier: 3,
+    biomeZone: 4,
+    behavior: 'aggressive',
+    socket: 'socket_arms',
+    posture: 'hunched',
+    coldResist: true,
+    habitat: 'snow',
+    maxHp: 980,
+    attack: 44,
+    speed: 6.4,
+    detectRadius: 26,
+    attackRange: 4.1,
+    attackCooldown: 1.75,
+    collisionRadius: 2.05,
+    color: 0x4b5c6e,
+    accentColor: 0x38bdf8,
+    xpReward: 440,
+    spawnMinRadius: 175,
+    spawnMaxRadius: 218,
+    populationTarget: 1,
+    hoverHeight: 0,
+    powerValue: 880,
+    synergyTags: ['boss', 'frost', 'heavy', 'apex'],
+    statBonuses: { maxHpFlat: 75, attackPct: 0.48, armorPct: 0.2 },
+    statSummary: 'Apex Polar Bear DNA (+20% & +350 PWR)',
+    skillName: 'Permafrost Slam',
+    skill: {
+      id: 'polar_bear',
+      name: 'Permafrost Slam',
+      shortLabel: 'Freeze',
+      description: 'Hentakan cakar es AoE berat + stun/freeze ~0.8 detik',
+      cooldown: 7.2,
+    },
+    iconCode: 'FM',
+    isBoss: true,
+    dnaSpeciesId: 'polar_bear',
+    bossScale: 2.4,
+    bossAoeType: 'glacier_stomp',
+    bossAoeCooldown: 7.2,
+    bossAoeTelegraph: 0.9,
+    bossAoeRadius: 7.6,
+    bossThemeColor: 0x38bdf8,
+  },
 ] as const;
 
 export const SYNERGIES: readonly SynergyDef[] = [
@@ -1037,6 +1243,22 @@ export const SYNERGIES: readonly SynergyDef[] = [
     accentColor: '#a855f7',
     powerBonus: 215,
     check: (ids) => ids.has('owl') && (ids.has('panther') || ids.has('komodo')),
+  },
+  {
+    id: 'winter_monarch',
+    name: 'Winter Monarch',
+    description: 'Kebal Dingin, Armor +20% & Serangan memberi Chill/Slow',
+    accentColor: '#38bdf8',
+    powerBonus: 225,
+    check: (ids) => ids.has('polar_bear') && (ids.has('snow_wolf') || ids.has('ice_eagle')),
+  },
+  {
+    id: 'frostbite_stalker',
+    name: 'Frostbite Stalker',
+    description: 'Speed +18% di Salju/Es & DMG +25% ke musuh Slow',
+    accentColor: '#7dd3fc',
+    powerBonus: 195,
+    check: (ids) => ids.has('arctic_fox') && (ids.has('panther') || ids.has('ice_eagle')),
   },
   {
     id: 'apex_chimera',

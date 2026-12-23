@@ -55,9 +55,14 @@ export class InfamySystem {
   private breatherTimer = 0;
   private rivalActive = false;
   private primeActive = false;
+  private threatMultiplier = 1.0;
   private fullSlotsRewarded = false;
 
   constructor(private readonly events: EventBus) {}
+
+  setThreatMultiplier(mult: number): void {
+    this.threatMultiplier = Math.max(0.5, Math.min(4.0, mult));
+  }
 
   getWorldTier(): number {
     return this.worldTier;
@@ -126,8 +131,8 @@ export class InfamySystem {
   }
 
   addThreatFromKill(tier: 1 | 2 | 3, isBoss: boolean): void {
-    const delta = isBoss ? 55 : tier === 3 ? 28 : tier === 2 ? 14 : 4;
-    this.addPoints(delta);
+    const base = isBoss ? 55 : tier === 3 ? 28 : tier === 2 ? 14 : 4;
+    this.addPoints(Math.round(base * this.threatMultiplier));
   }
 
   addThreatFromMutation(filledSlots: number, isPurge: boolean): void {

@@ -12,6 +12,7 @@ export type BossAoeDetonateCallback = (
   centerX: number,
   centerZ: number,
   radius: number,
+  overrideAoeType?: 'ground_slam' | 'venom_nova' | 'glacier_stomp' | 'tusk_charge',
 ) => void;
 
 const TELEGRAPH_DURATION = 0.26;
@@ -35,6 +36,7 @@ function lerpAngle(current: number, target: number, alpha: number): number {
  */
 export class AnimalAISystem {
   private readonly resolvedPos: Position2D = { x: 0, z: 0 };
+  private readonly mammothTuskChargeNext = new Map<number, boolean>();
 
   constructor(
     private readonly entities: EntityManager,
@@ -48,6 +50,7 @@ export class AnimalAISystem {
     onAnimalStrike: AnimalAttackCallback,
     onBossAoeDetonate?: BossAoeDetonateCallback,
     isNight = false,
+    isFog = false,
   ): void {
     const animals = this.entities.getAnimals();
     const count = animals.length;
@@ -110,9 +113,9 @@ export class AnimalAISystem {
       const { behavior, detectRadius: baseDetectRadius, attackRange, collisionRadius } =
         animal.data;
       const speed = animal.slowTimer > 0 ? animal.effectiveSpeed * 0.55 : animal.effectiveSpeed;
-      // Predators gain +20% detection radius at night (risk vs +25% night XP reward)
-      const detectRadius =
-        isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;
+      // Predators gain +20% detection radius at night, while thick FOG reduces enemy detection by -18%
+      const nightDetect = isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;
+      const detectRadius = isFog ? nightDetect * 0.82 : nightDetect;
       const leashDist = animal.data.isBoss ? BOSS_LEASH_DISTANCE : LEASH_DISTANCE;
 
       const prevAiState = animal.aiState;
@@ -138,12 +141,35 @@ export class AnimalAISystem {
           animal.aoeCooldownTimer = animal.data.bossAoeCooldown ?? 7.5;
           animal.attackCooldownTimer = 0.85;
           animal.triggerLungeVisual();
-          onBossAoeDetonate?.(
-            animal,
-            animal.aoeTargetX,
-            animal.aoeTargetZ,
-            animal.data.bossAoeRadius ?? 6.5,
-          );
+
+          const isMammoth = animal.data.id === 'boss_frost_mammoth';
+          const isTuskCharge = isMammoth && this.mammothTuskChargeNext.get(animal.uid) === true;
+          if (isTuskCharge) {
+            // Execute rapid forward Tusk Charge surge directly along telegraphed path
+            this.collisions.resolveCircle(
+              animal.aoeTargetX,
+              animal.aoeTargetZ,
+              animal.data.collisionRadius,
+              this.resolvedPos,
+            );
+            animal.position.x = this.resolvedPos.x;
+            animal.position.z = this.resolvedPos.z;
+            animal.position.y = getHeight(animal.position.x, animal.position.z);
+            onBossAoeDetonate?.(
+              animal,
+              animal.position.x,
+              animal.position.z,
+              4.8,
+              'tusk_charge',
+            );
+          } else {
+            onBossAoeDetonate?.(
+              animal,
+              animal.aoeTargetX,
+              animal.aoeTargetZ,
+              animal.data.bossAoeRadius ?? 6.5,
+            );
+          }
           animal.aiState = 'chase';
         }
       } else if (animal.aiState === 'telegraph') {
@@ -292,24 +318,46 @@ export class AnimalAISystem {
             animal.data.isBoss &&
             animal.aoeCooldownTimer <= 0 &&
             playerAlive &&
-            distToPlayer <= (animal.data.bossAoeRadius ?? 6.5) + 3.2
+            distToPlayer <= (animal.data.bossAoeRadius ?? 6.5) + 4.5
           ) {
             const telegraphDur = animal.data.bossAoeTelegraph ?? 0.85;
             const aoeRadius = animal.data.bossAoeRadius ?? 6.5;
             const isNova = animal.data.bossAoeType === 'venom_nova';
-            // Ground Slam centers on Alpha Grizzly; Venom Nova targets player's position
-            animal.aoeTargetX = isNova ? px : ax;
-            animal.aoeTargetZ = isNova ? pz : az;
+            const isMammoth = animal.data.id === 'boss_frost_mammoth';
+            const useTuskCharge = isMammoth && distToPlayer > 5.2 && Math.random() < 0.5;
+            this.mammothTuskChargeNext.set(animal.uid, useTuskCharge);
+
             animal.aoeTelegraphTimer = telegraphDur;
             animal.aiState = 'aoe_telegraph';
 
-            this.entities.spawnAoeTelegraph(
-              animal.aoeTargetX,
-              animal.aoeTargetZ,
-              aoeRadius,
-              telegraphDur,
-              isNova ? 0xa855f7 : 0xef4444,
-            );
+            if (useTuskCharge) {
+              const dirX = distToPlayer > 0.05 ? toPlayerX / distToPlayer : Math.sin(animal.facingYaw);
+              const dirZ = distToPlayer > 0.05 ? toPlayerZ / distToPlayer : Math.cos(animal.facingYaw);
+              const chargeLen = Math.min(13.5, Math.max(8.0, distToPlayer + 2.5));
+              animal.aoeTargetX = ax + dirX * chargeLen;
+              animal.aoeTargetZ = az + dirZ * chargeLen;
+              this.entities.spawnChargePathTelegraph(
+                ax,
+                az,
+                dirX,
+                dirZ,
+                chargeLen,
+                4.2,
+                telegraphDur,
+                0x38bdf8,
+              );
+            } else {
+              // Ground Slam & Glacier Stomp center on Boss; Venom Nova targets player's position
+              animal.aoeTargetX = isNova ? px : ax;
+              animal.aoeTargetZ = isNova ? pz : az;
+              this.entities.spawnAoeTelegraph(
+                animal.aoeTargetX,
+                animal.aoeTargetZ,
+                aoeRadius,
+                telegraphDur,
+                isNova ? 0xa855f7 : isMammoth ? 0x38bdf8 : 0xef4444,
+              );
+            }
             this.events.emit('animal:voice', {
               uid: animal.uid,
               animalId: animal.data.id,

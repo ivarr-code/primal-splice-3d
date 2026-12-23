@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { AnimalId } from '../data/animals';
-import type { EventBus } from '../core/EventBus';
+import type { EventBus, WeatherState } from '../core/EventBus';
 import type { Animal } from '../entities/Animal';
 import { AnimalAudioSystem } from './AnimalAudioSystem';
 import { MusicDirector, type MusicThreatState } from './MusicDirector';
@@ -23,6 +23,9 @@ export class AudioSystem {
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private weatherGain: GainNode | null = null;
+  private weatherFilter: BiquadFilterNode | null = null;
+  private weatherSource: AudioBufferSourceNode | null = null;
 
   private muted: boolean;
   private bgmVolume = 0.75;
@@ -78,6 +81,7 @@ export class AudioSystem {
         else this.playBossVictoryFanfare();
       }),
       this.events.on('prime:phaseTwo', () => this.playRivalSpawnHorn(true)),
+      this.events.on('weather:lightningStrike', () => this.playThunder()),
       this.events.on('animal:voice', (req) => {
         if (!this.muted) {
           this.animalVoices.playVoice(req);
@@ -117,6 +121,62 @@ export class AudioSystem {
       this.sfxGain.gain.cancelScheduledValues(now);
       this.sfxGain.gain.setTargetAtTime(0.68 * this.sfxVolume, now, 0.04);
     }
+  }
+
+  /** Smoothly modulates synthesized rain / blizzard wind ambience based on active weather. */
+  setWeatherAmbience(weather: WeatherState, inSnow: boolean, isPlaying: boolean): void {
+    if (!this.ctx || !this.weatherGain || !this.weatherFilter) return;
+    const now = this.ctx.currentTime;
+    const wantWind = isPlaying && !this.muted && (weather === 'storm' || (inSnow && weather === 'fog'));
+    const targetGain = wantWind
+      ? (weather === 'storm' ? 0.14 : 0.045) * this.sfxVolume
+      : 0;
+    const targetFreq = inSnow ? 620 : 1450;
+    this.weatherFilter.frequency.setTargetAtTime(targetFreq, now, 0.35);
+    this.weatherGain.gain.setTargetAtTime(targetGain, now, 0.45);
+  }
+
+  /** Synthesizes a sharp electrical lightning crack followed by rolling sub-bass thunder. */
+  playThunder(): void {
+    if (!this.canPlay() || !this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Sharp electric crack
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = this.noiseBuffer;
+    const crackFilter = ctx.createBiquadFilter();
+    crackFilter.type = 'bandpass';
+    crackFilter.frequency.setValueAtTime(1900, now);
+    crackFilter.frequency.exponentialRampToValueAtTime(340, now + 0.28);
+    crackFilter.Q.value = 1.4;
+    const crackGain = ctx.createGain();
+    crackGain.gain.setValueAtTime(0.001, now);
+    crackGain.gain.linearRampToValueAtTime(0.42, now + 0.012);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    crackSrc.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(this.sfxGain);
+    crackSrc.start(now);
+    crackSrc.stop(now + 0.34);
+
+    // Deep rolling thunder rumble
+    const rumbleSrc = ctx.createBufferSource();
+    rumbleSrc.buffer = this.noiseBuffer;
+    rumbleSrc.loop = true;
+    const rumbleFilter = ctx.createBiquadFilter();
+    rumbleFilter.type = 'lowpass';
+    rumbleFilter.frequency.setValueAtTime(190, now + 0.06);
+    rumbleFilter.frequency.exponentialRampToValueAtTime(65, now + 1.45);
+    const rumbleGain = ctx.createGain();
+    rumbleGain.gain.setValueAtTime(0.001, now + 0.04);
+    rumbleGain.gain.linearRampToValueAtTime(0.48, now + 0.14);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.001, now + 1.55);
+    rumbleSrc.connect(rumbleFilter);
+    rumbleFilter.connect(rumbleGain);
+    rumbleGain.connect(this.sfxGain);
+    rumbleSrc.start(now + 0.04);
+    rumbleSrc.stop(now + 1.6);
   }
 
   update(
@@ -169,6 +229,15 @@ export class AudioSystem {
     }
     this.unsubscribers.length = 0;
 
+    if (this.weatherSource) {
+      try {
+        this.weatherSource.stop();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this.weatherSource = null;
+    }
+
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -203,6 +272,24 @@ export class AudioSystem {
         this.sfxGain.connect(this.compressor);
 
         this.noiseBuffer = this.createNoiseBuffer(this.ctx);
+
+        // Continuous looped filtered noise bed for rain / blizzard wind (volume 0 when clear)
+        const weatherSrc = this.ctx.createBufferSource();
+        weatherSrc.buffer = this.noiseBuffer;
+        weatherSrc.loop = true;
+        const weatherFilter = this.ctx.createBiquadFilter();
+        weatherFilter.type = 'bandpass';
+        weatherFilter.frequency.value = 1200;
+        weatherFilter.Q.value = 0.85;
+        const weatherGain = this.ctx.createGain();
+        weatherGain.gain.value = 0;
+        weatherSrc.connect(weatherFilter);
+        weatherFilter.connect(weatherGain);
+        weatherGain.connect(this.compressor);
+        weatherSrc.start();
+        this.weatherSource = weatherSrc;
+        this.weatherFilter = weatherFilter;
+        this.weatherGain = weatherGain;
 
         // Attach MusicDirector & 3D Spatial AnimalAudioSystem to shared compressor bus
         this.music.setVolume(this.bgmVolume);
@@ -409,8 +496,10 @@ export class AudioSystem {
     switch (animalId) {
       case 'rabbit':
       case 'eagle':
+      case 'ice_eagle':
       case 'frog':
       case 'fox':
+      case 'arctic_fox':
       case 'owl':
         this.playNoiseBurst(0.18, 600, 2200, 0.22, 'bandpass');
         this.playTone('sine', 300, 740, 0.16, 0.16);
@@ -438,7 +527,9 @@ export class AudioSystem {
         this.playTone('triangle', 784, 784, 0.4, 0.14, 0.04);
         break;
       case 'wolf':
+      case 'snow_wolf':
       case 'bear':
+      case 'polar_bear':
       case 'tiger':
       case 'crocodile':
       case 'lion':
@@ -452,12 +543,17 @@ export class AudioSystem {
     }
   }
 
-  private playBossAoeSlam(aoeType: 'ground_slam' | 'venom_nova'): void {
+  private playBossAoeSlam(
+    aoeType: 'ground_slam' | 'venom_nova' | 'glacier_stomp' | 'tusk_charge',
+  ): void {
     if (!this.canPlay()) return;
-    this.playTone('sine', aoeType === 'ground_slam' ? 105 : 130, 28, 0.42, 0.46);
-    this.playNoiseBurst(0.32, aoeType === 'ground_slam' ? 520 : 1900, 95, 0.34, 'lowpass');
+    const isIce = aoeType === 'glacier_stomp' || aoeType === 'tusk_charge';
+    this.playTone('sine', aoeType === 'ground_slam' ? 105 : isIce ? 95 : 130, 28, 0.44, 0.46);
+    this.playNoiseBurst(0.32, aoeType === 'ground_slam' ? 520 : isIce ? 2600 : 1900, 95, 0.34, 'lowpass');
     if (aoeType === 'venom_nova') {
       this.playTone('sawtooth', 420, 145, 0.3, 0.16, 0.03);
+    } else if (isIce) {
+      this.playTone('triangle', 1120, 380, 0.28, 0.18, 0.02);
     }
   }
 
