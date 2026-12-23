@@ -125,7 +125,9 @@ export class GameEngine {
   private selectorActive = false;
   private selectorElapsed = 0;
   private selectorHighlightZone: BodyZone | null = null;
-  private selectorHighlightColor = 0x5eead4;
+  private selectorHighlightColor = 0x38e8ff;
+  private selectorCurrentYawOffset = 0;
+  private selectorTargetYawOffset = 0;
   private readonly selectorStartCamPos = new THREE.Vector3();
   private readonly selectorStartLookAt = new THREE.Vector3();
   private readonly selectorTargetCamPos = new THREE.Vector3();
@@ -324,7 +326,9 @@ export class GameEngine {
       onHighlightZone: (zone, accentHex) => {
         this.selectorHighlightZone = zone;
         this.selectorHighlightColor = accentHex;
-        this.mutations.highlightBodyZone(zone, accentHex, 0.72);
+        // Turn character smoothly to a 3/4 rear-side showcase angle (~130 deg) when previewing back_tail!
+        this.selectorTargetYawOffset = zone === 'back_tail' ? 2.25 : 0;
+        this.mutations.highlightBodyZone(zone, accentHex, 0.85);
       },
     });
 
@@ -1260,10 +1264,15 @@ export class GameEngine {
       this.cameraRig.camera.position.copy(this.selectorTmpCamPos);
       this.cameraRig.camera.lookAt(this.selectorTmpLookAt);
 
+      // Smoothly turn character toward 3/4 rear-side when previewing Punggung & Ekor, back to front otherwise!
+      const yawAlpha = 1 - Math.exp(-9.5 * dt);
+      this.selectorCurrentYawOffset +=
+        (this.selectorTargetYawOffset - this.selectorCurrentYawOffset) * yawAlpha;
+      this.player.setShowcaseYawOffset(this.selectorCurrentYawOffset);
       this.player.setCutscenePose('showcase', 1);
       this.player.updateCutsceneAnimation(dt, true);
       if (this.selectorHighlightZone) {
-        const pulse = 0.48 + Math.sin(this.selectorElapsed * 6.5) * 0.28;
+        const pulse = 0.68 + Math.sin(this.selectorElapsed * 6.5) * 0.28;
         this.mutations.highlightBodyZone(this.selectorHighlightZone, this.selectorHighlightColor, pulse);
       }
 
@@ -1598,6 +1607,8 @@ export class GameEngine {
   private enterFullBodySelectorShowcase(): void {
     this.selectorActive = true;
     this.selectorElapsed = 0;
+    this.selectorCurrentYawOffset = 0;
+    this.selectorTargetYawOffset = this.selectorHighlightZone === 'back_tail' ? 2.25 : 0;
     this.input.setInputLocked(true);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();

@@ -7,12 +7,23 @@ import {
   type BodyZone,
   type SpeciesId,
 } from '../data/animals';
-import type { PlayerRigParts, SocketName } from '../core/AssetFactory';
+import {
+  getSculptedAvianWingGeometries,
+  type AvianWingVariant,
+  type PlayerRigParts,
+  type SocketName,
+} from '../core/AssetFactory';
 import type { BodyZoneMap } from '../core/EventBus';
 import { TextureFactory, type PbrSurfaceKind } from '../core/TextureFactory';
 
+export interface WingRigHandle {
+  readonly root: THREE.Group;
+  readonly outer: THREE.Group;
+  readonly side: -1 | 1;
+}
+
 export interface ChimeraAnimHandles {
-  wings: Array<[THREE.Group, THREE.Group]>;
+  wings: Array<[WingRigHandle, WingRigHandle]>;
   arms: Array<[THREE.Group, THREE.Group]>;
   scorpionTail?: THREE.Group;
   swayTails: THREE.Group[];
@@ -41,7 +52,7 @@ interface MorphSubParts {
   // Torso
   torsoAccents: THREE.Object3D[];
   // Back & Tail
-  wingPivots: Array<[THREE.Group, THREE.Group]>;
+  wingPivots: Array<[WingRigHandle, WingRigHandle]>;
   backParts: THREE.Object3D[];
   tailSegments: THREE.Object3D[];
 }
@@ -147,7 +158,10 @@ export class ChimeraRigBuilder {
   private ownedGeometries: THREE.BufferGeometry[] = [];
   private ownedMaterials: THREE.MeshStandardMaterial[] = [];
   private activeMorph: MorphSubParts | null = null;
-  private highlightedMaterials: THREE.MeshStandardMaterial[] = [];
+  private highlightedOriginals = new Map<
+    THREE.MeshStandardMaterial,
+    { emissiveHex: number; emissiveIntensity: number }
+  >();
 
   /**
    * Legacy DNA-array rig builder preserved cleanly for RivalChimera & Ghost Rivals.
@@ -464,8 +478,8 @@ export class ChimeraRigBuilder {
       morph.backParts = backInfo.backParts;
       morph.tailSegments = backInfo.tailSegments;
       for (const [lw, rw] of morph.wingPivots) {
-        lw.visible = false;
-        rw.visible = false;
+        lw.root.visible = false;
+        rw.root.visible = false;
       }
       for (const bp of morph.backParts) {
         bp.visible = false;
@@ -665,22 +679,32 @@ export class ChimeraRigBuilder {
     rig.torsoMaterial.emissive.setHex(0x991b1b);
     rig.torsoMaterial.emissiveIntensity = pulseCrimson * 0.55;
 
-    if (p >= 0.28) {
-      const growT = smooth01((p - 0.28) / 0.58);
+    if (p >= 0.26) {
+      // Staged avian wing eruption: shoulder root & inner plumage break out first (0.26->0.56),
+      // then outer slotted primaries unfold dramatically from the wrist joint (0.48->0.86),
+      // finishing with a full-span downstroke flare (0.86->1.0)!
+      const rootT = smooth01((p - 0.26) / 0.34);
+      const unfoldT = smooth01((p - 0.46) / 0.4);
+      const flareT = p > 0.86 ? Math.sin(((p - 0.86) / 0.14) * Math.PI) : 0;
+
       for (const [lw, rw] of morph.wingPivots) {
-        lw.visible = true;
-        rw.visible = true;
-        const s = 0.06 + growT * 0.94;
-        lw.scale.set(s, s, s);
-        rw.scale.set(s, s, s);
-        // Unfold smoothly from folded-in behind back -> full dramatic wingspan
-        const unfold = 1 - growT;
-        lw.rotation.y = -0.15 - unfold * 1.1;
-        rw.rotation.y = 0.15 + unfold * 1.1;
-        lw.rotation.z = -unfold * 0.55 + (p > 0.85 ? Math.sin((p - 0.85) / 0.15 * Math.PI) * 0.42 : 0);
-        rw.rotation.z = unfold * 0.55 - (p > 0.85 ? Math.sin((p - 0.85) / 0.15 * Math.PI) * 0.42 : 0);
+        for (const w of [lw, rw]) {
+          w.root.visible = true;
+          const s = 0.05 + rootT * 0.95;
+          w.root.scale.set(s, s, s);
+          // Sweep from tightly folded back (-side * 1.05) -> wide open (-side * 0.14)
+          w.root.rotation.y = -w.side * (1.05 * (1 - unfoldT) + 0.14);
+          w.root.rotation.z =
+            w.side * (-0.42 * (1 - unfoldT) + 0.16 * unfoldT - flareT * 0.48);
+
+          // Articulated outer wing wrist joint unfolds slotted primary feathers dramatically!
+          w.outer.scale.setScalar(0.12 + smooth01((p - 0.4) / 0.35) * 0.88);
+          w.outer.rotation.y = -w.side * (1.68 * (1 - unfoldT));
+          w.outer.rotation.z = w.side * (-0.32 * (1 - unfoldT) - flareT * 0.34);
+        }
       }
 
+      const growT = smooth01((p - 0.28) / 0.58);
       for (let i = 0; i < morph.backParts.length; i++) {
         const bp = morph.backParts[i];
         const bpT = smooth01((growT - i * 0.06) / 0.72);
@@ -720,46 +744,58 @@ export class ChimeraRigBuilder {
   }
 
   /**
-   * Highlights the hovered/selected body zone directly on the 3D character during the Full-Body Selector
-   * using lightweight emissive glow (ZERO PointLights).
+   * Highlights ANY of the 5 body zones brightly on the 3D character during Full-Body Selection
+   * (Gold #ffc43d for Optimal, Cyan #38e8ff for Adaptive) on BOTH base human meshes and mutated organs,
+   * cleanly snapshotting & restoring original emissive values so zero glow ever leaks or sticks!
    */
   setZoneHighlight(
     rig: PlayerRigParts,
     zone: BodyZone | null,
-    accentHex = 0x5eead4,
-    pulseStrength = 0.72,
+    accentHex = 0x38e8ff,
+    pulseStrength = 0.85,
   ): void {
-    // Clear previous highlight first
-    for (let i = 0; i < this.highlightedMaterials.length; i++) {
-      const m = this.highlightedMaterials[i];
-      m.emissive.setHex(0x000000);
-      m.emissiveIntensity = 0;
+    // Restore previous highlighted materials cleanly to their exact original emissive state
+    for (const [m, orig] of this.highlightedOriginals) {
+      m.emissive.setHex(orig.emissiveHex);
+      m.emissiveIntensity = orig.emissiveIntensity;
     }
-    this.highlightedMaterials.length = 0;
+    this.highlightedOriginals.clear();
     if (!zone) return;
 
     const collectAndGlow = (obj: THREE.Object3D): void => {
       obj.traverse((child) => {
+        if (!child.visible) return;
         if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
           if (child.name === 'shell_guard_aura') return;
+          if (!this.highlightedOriginals.has(child.material)) {
+            this.highlightedOriginals.set(child.material, {
+              emissiveHex: child.material.emissive.getHex(),
+              emissiveIntensity: child.material.emissiveIntensity,
+            });
+          }
           child.material.emissive.setHex(accentHex);
           child.material.emissiveIntensity = pulseStrength;
-          this.highlightedMaterials.push(child.material);
         }
       });
     };
 
     switch (zone) {
       case 'head':
-        collectAndGlow(rig.headGroup);
+        collectAndGlow(rig.baseHeadVisual);
+        collectAndGlow(rig.sockets.socket_head);
         break;
       case 'arms':
-        collectAndGlow(rig.leftArmPivot);
-        collectAndGlow(rig.rightArmPivot);
+        collectAndGlow(rig.baseLeftArmVisual);
+        collectAndGlow(rig.baseRightArmVisual);
+        collectAndGlow(rig.armMutateLeft);
+        collectAndGlow(rig.armMutateRight);
+        collectAndGlow(rig.sockets.socket_arms);
         break;
       case 'legs':
-        collectAndGlow(rig.leftLegPivot);
-        collectAndGlow(rig.rightLegPivot);
+        collectAndGlow(rig.baseLeftLegVisual);
+        collectAndGlow(rig.baseRightLegVisual);
+        collectAndGlow(rig.legMutateLeft);
+        collectAndGlow(rig.legMutateRight);
         break;
       case 'torso':
         collectAndGlow(rig.baseTorsoVisual);
@@ -768,7 +804,11 @@ export class ChimeraRigBuilder {
       case 'back_tail':
         collectAndGlow(rig.sockets.socket_back);
         collectAndGlow(rig.sockets.socket_tail);
-        if (rig.sockets.socket_back.children.length === 0 && rig.sockets.socket_tail.children.length === 0) {
+        if (
+          rig.sockets.socket_back.children.length === 0 &&
+          rig.sockets.socket_tail.children.length === 0
+        ) {
+          // Human without back/tail organ yet: glow torso back clearly while character turns 3/4 rear!
           collectAndGlow(rig.baseTorsoVisual);
         }
         break;
@@ -871,7 +911,7 @@ export class ChimeraRigBuilder {
   }
 
   dispose(): void {
-    this.highlightedMaterials.length = 0;
+    this.highlightedOriginals.clear();
     this.activeMorph = null;
     this.disposeOwnedResources();
   }
@@ -1594,19 +1634,19 @@ export class ChimeraRigBuilder {
     level: 1 | 2 | 3,
     handles: ChimeraAnimHandles,
   ): {
-    wingPivots: Array<[THREE.Group, THREE.Group]>;
+    wingPivots: Array<[WingRigHandle, WingRigHandle]>;
     backParts: THREE.Object3D[];
     tailSegments: THREE.Object3D[];
   } {
-    const wingPivots: Array<[THREE.Group, THREE.Group]> = [];
+    const wingPivots: Array<[WingRigHandle, WingRigHandle]> = [];
     const backParts: THREE.Object3D[] = [];
     const tailSegments: THREE.Object3D[] = [];
     const lvScale = 1 + (level - 1) * 0.07;
 
     if (sp === 'eagle' || sp === 'owl' || sp === 'ice_eagle') {
       const pair = this.buildPrimaryWings(backSocket, sp, false, []);
-      pair[0].scale.setScalar(lvScale);
-      pair[1].scale.setScalar(lvScale);
+      pair[0].root.scale.setScalar(lvScale);
+      pair[1].root.scale.setScalar(lvScale);
       handles.wings.push(pair);
       wingPivots.push(pair);
       return { wingPivots, backParts, tailSegments };
@@ -1718,47 +1758,64 @@ export class ChimeraRigBuilder {
     primaryId: AnimalId,
     hasTurtleShell: boolean,
     secondaryWingIds: readonly AnimalId[],
-  ): [THREE.Group, THREE.Group] {
-    const isIce = primaryId === 'ice_eagle';
-    const isOwl = primaryId === 'owl';
-    const hasIceAccent = secondaryWingIds.includes('ice_eagle');
-    const hasOwlAccent = secondaryWingIds.includes('owl');
+  ): [WingRigHandle, WingRigHandle] {
+    const variant: AvianWingVariant =
+      primaryId === 'ice_eagle' ? 'ice_eagle' : primaryId === 'owl' ? 'owl' : 'eagle';
+    const isIce = variant === 'ice_eagle' || secondaryWingIds.includes('ice_eagle');
 
-    const wingMain = this.createMat(isIce ? 0xbce3f7 : isOwl ? 0x7d6552 : 0x6c462b, {
-      surface: 'feathers',
-      roughness: isIce ? 0.46 : 0.78,
-      bumpScale: 0.1,
+    // Single shared feather PBR material using vertex colors from cached sculpted wing geometry (2 draw calls/wing!)
+    const texFactory = TextureFactory.getInstance();
+    const featherSet = texFactory.getSurfaceSet('feathers');
+    const wingMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: false,
+      map: featherSet.map,
+      bumpMap: featherSet.bumpMap,
+      bumpScale: isIce ? 0.08 : 0.12,
+      roughnessMap: featherSet.roughnessMap,
+      roughness: isIce ? 0.3 : variant === 'owl' ? 0.82 : 0.74,
+      metalness: isIce ? 0.16 : 0.04,
+      emissive: isIce ? 0x0369a1 : 0x000000,
+      emissiveIntensity: isIce ? 0.2 : 0,
+      side: THREE.DoubleSide,
     });
-    const wingCream = this.createMat(
-      isIce ? 0xf8fafc : hasOwlAccent ? 0xf4e3c1 : 0xf0dfc2,
-      { surface: 'feathers', roughness: 0.74, bumpScale: 0.08 },
-    );
-    const wingTip = this.createMat(
-      isIce || hasIceAccent ? 0x0284c7 : isOwl ? 0x4b3b30 : 0x3f2616,
-      {
-        surface: 'feathers',
-        roughness: isIce || hasIceAccent ? 0.34 : 0.82,
-        emissive: isIce || hasIceAccent ? 0x0369a1 : 0x000000,
-        emissiveIntensity: isIce || hasIceAccent ? 0.3 : 0,
-        bumpScale: 0.1,
-      },
-    );
+    texFactory.registerMaterial(wingMat, featherSet.bumpMap, isIce ? 0.08 : 0.12);
+    texFactory.applyCreatureRimLighting(wingMat);
+    this.ownedMaterials.push(wingMat);
 
-    const rootX = hasTurtleShell ? 0.48 : 0.3;
+    // Wide scapula mounts (±0.44 when shell active, ±0.24 otherwise) angled cleanly backward-outward
+    const rootX = hasTurtleShell ? 0.44 : 0.24;
     const rootZ = hasTurtleShell ? -0.22 : -0.09;
 
-    const buildWing = (side: -1 | 1): THREE.Group => {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * rootX, 0.08, rootZ);
-      pivot.add(
-        this.makeMesh(new THREE.SphereGeometry(0.4, 8, 6), wingMain, [side * 0.38, 0.04, -0.06], [0.08, -side * 0.22, side * 0.1], [1.05, 0.17, 0.58]),
-        this.makeMesh(new THREE.SphereGeometry(0.3, 7, 5), wingCream, [side * 0.34, 0.08, 0.03], [0.08, -side * 0.22, side * 0.1], [0.98, 0.15, 0.36]),
-        this.makeMesh(new THREE.SphereGeometry(0.42, 8, 6), wingTip, [side * 1.02, 0.1, -0.18], [0.06, -side * 0.32, side * 0.04], [1.02, 0.13, 0.46]),
-        this.makeMesh(new THREE.CapsuleGeometry(0.056, 0.34, 3, 6), wingTip, [side * 1.44, 0.12, -0.28], [0.05, -side * 0.4, Math.PI / 2 - side * 0.08], [0.55, 1, 1]),
+    const buildWing = (side: -1 | 1): WingRigHandle => {
+      const geoPair = getSculptedAvianWingGeometries(variant, side);
+
+      const root = new THREE.Group();
+      root.position.set(side * rootX, 0.1, rootZ);
+
+      // Shared cached BufferGeometry (intentionally NOT added to ownedGeometries so cache lives safely!)
+      const innerMesh = new THREE.Mesh(geoPair.innerGeo, wingMat);
+      innerMesh.castShadow = true;
+      innerMesh.receiveShadow = true;
+      root.add(innerMesh);
+
+      const outer = new THREE.Group();
+      outer.position.set(
+        geoPair.wristOffset[0],
+        geoPair.wristOffset[1],
+        geoPair.wristOffset[2],
       );
-      socket.add(pivot);
-      return pivot;
+      const outerMesh = new THREE.Mesh(geoPair.outerGeo, wingMat);
+      outerMesh.castShadow = true;
+      outerMesh.receiveShadow = true;
+      outer.add(outerMesh);
+      root.add(outer);
+
+      socket.add(root);
+      return { root, outer, side };
     };
+
     return [buildWing(-1), buildWing(1)];
   }
 

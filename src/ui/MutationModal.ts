@@ -211,8 +211,8 @@ export class MutationModal {
       const isFocus = zone === activeZone;
       const stroke = isFocus
         ? isOptimalActive
-          ? '#fbbf24'
-          : '#5eead4'
+          ? '#ffc43d'
+          : '#38e8ff'
         : 'rgba(148, 163, 184, 0.35)';
 
       refs.line.setAttribute('x1', startX.toFixed(1));
@@ -354,7 +354,8 @@ export class MutationModal {
     if (!this.payload) return;
     const z = this.hoveredZone ?? this.selectedZone;
     const opt = isOptimalZoneForSpecies(this.payload.incoming.id, z);
-    const accent = opt ? 0xfbbf24 : this.payload.incoming.color;
+    // Vibrant glowing Gold (#ffc43d) for Optimal zones vs Electric Cyan (#38e8ff) for Adaptive zones!
+    const accent = opt ? 0xffc43d : 0x38e8ff;
     this.callbacks.onHighlightZone(z, accent);
   }
 

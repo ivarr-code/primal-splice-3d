@@ -4145,15 +4145,15 @@ body,
 }
 
 .zone-card.is-selected {
-  border-color: #5eead4;
-  background: rgba(15, 36, 48, 0.94);
-  box-shadow: 0 0 0 1px rgba(94, 234, 212, 0.45), 0 8px 22px rgba(0, 0, 0, 0.42);
+  border-color: #38e8ff;
+  background: rgba(12, 36, 52, 0.94);
+  box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.55), 0 8px 22px rgba(0, 0, 0, 0.42);
   transform: translateY(-1px);
 }
 
 .zone-card.is-selected.is-optimal {
-  border-color: #fbbf24;
-  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.5), 0 8px 22px rgba(0, 0, 0, 0.45);
+  border-color: #ffc43d;
+  box-shadow: 0 0 0 1px rgba(255, 196, 61, 0.58), 0 8px 22px rgba(0, 0, 0, 0.45);
 }
 
 .zone-card-top {

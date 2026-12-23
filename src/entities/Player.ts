@@ -160,6 +160,7 @@ export class Player {
   private cutsceneTargetZone: BodyZone = 'arms';
   private cutsceneIntensity = 0;
   private cutsceneClock = 0;
+  private showcaseYawOffset = 0;
   private socketPopTimer = 0;
 
   private invulnTimer = 0;
@@ -283,6 +284,11 @@ export class Player {
     this.socketPopTimer = 0.42;
   }
 
+  /** Smooth extra Y-rotation used in Full-Body Showcase (e.g., turning 3/4 rear when previewing back_tail). */
+  setShowcaseYawOffset(offsetRad: number): void {
+    this.showcaseYawOffset = offsetRad;
+  }
+
   /** Controls procedural showcase, zone-specific agony tremor & fierce roar pose during Mutation UI/Cutscene. */
   setCutscenePose(pose: CutscenePoseMode, intensity = 1, targetZone?: BodyZone): void {
     this.cutscenePose = pose;
@@ -292,6 +298,7 @@ export class Player {
     }
     if (pose === 'none') {
       this.cutsceneClock = 0;
+      this.showcaseYawOffset = 0;
     }
   }
 
@@ -306,7 +313,8 @@ export class Player {
     this.currentVisualScale += (this.targetVisualScale - this.currentVisualScale) * scaleAlpha;
     this.mesh.scale.setScalar(this.currentVisualScale);
     this.mesh.position.copy(this.position);
-    this.mesh.rotation.y = this._facingYaw;
+    this.mesh.rotation.y =
+      this._facingYaw + (this.cutscenePose === 'showcase' ? this.showcaseYawOffset : 0);
 
     this.updateProceduralAnimation(dt);
     if (!skipFlashOverride) {
@@ -1108,16 +1116,25 @@ export class Player {
   }
 
   private syncChimeraAppendages(dt: number, moveRatio: number, isCutscene: boolean): void {
-    // Flapping wings (Eagle / Owl)
+    // Articulated 2-segment avian wings (Eagle / Owl / Ice Eagle):
+    // Gently folded back when idle, sweeping wide with lagged primary-feather wrist articulation when moving/leaping!
     for (let i = 0; i < this.chimeraHandles.wings.length; i++) {
-      const [leftWing, rightWing] = this.chimeraHandles.wings[i];
-      const flapFreq = this.isLeaping || isCutscene ? 2.4 : 1.0;
-      const flapAmp = this.isLeaping ? 0.55 : isCutscene ? 0.42 : 0.12 + moveRatio * 0.3;
-      const flap = Math.sin(this.idleCycle * 2.4 * flapFreq + i * 0.5) * flapAmp;
-      leftWing.rotation.z = flap;
-      rightWing.rotation.z = -flap;
-      leftWing.rotation.y = -0.15 + moveRatio * 0.12;
-      rightWing.rotation.y = 0.15 - moveRatio * 0.12;
+      const [lw, rw] = this.chimeraHandles.wings[i];
+      const flapFreq = this.isLeaping || isCutscene ? 2.3 : 1.0 + moveRatio * 0.45;
+      const flapAmp = this.isLeaping ? 0.56 : isCutscene ? 0.34 : 0.1 + moveRatio * 0.32;
+      const phase = this.idleCycle * 2.3 * flapFreq + i * 0.5;
+      const rootFlap = Math.sin(phase) * flapAmp;
+      const outerLag = Math.sin(phase - 0.58) * (flapAmp * 0.65);
+
+      const idleFold = this.isLeaping || isCutscene ? 0 : Math.max(0, 1 - moveRatio * 1.15);
+      for (const w of [lw, rw]) {
+        // Heroic angled wing pitch (0.42 rad) so layered plumage & fanned primaries show proudly in TPS!
+        w.root.rotation.x = 0.42 - (this.isLeaping ? 0.24 : 0);
+        w.root.rotation.z = w.side * (0.18 - rootFlap - idleFold * 0.12);
+        w.root.rotation.y = -w.side * (0.22 + idleFold * 0.24);
+        w.outer.rotation.z = w.side * (-outerLag - idleFold * 0.08);
+        w.outer.rotation.y = -w.side * (0.08 + idleFold * 0.28);
+      }
     }
 
     // Clawed / brute forelimb gauntlets (Bear / Tiger / Gorilla) mirror shoulder pivots & posture length!

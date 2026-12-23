@@ -665,12 +665,20 @@ export class RivalChimera {
     this.rig.leftArmPivot.scale.set(1, armScaleY, 1);
     this.rig.rightArmPivot.scale.set(1, armScaleY, 1);
 
-    // Sync chimera wings, arms & tails
+    // Sync articulated 2-segment avian wings, arms & tails
     for (let i = 0; i < this.chimeraHandles.wings.length; i++) {
       const [lw, rw] = this.chimeraHandles.wings[i];
-      const flap = Math.sin(this.animCycle * 1.6) * (this.aiState === 'leaping' ? 0.6 : 0.28);
-      lw.rotation.z = flap;
-      rw.rotation.z = -flap;
+      const amp = this.aiState === 'leaping' ? 0.56 : 0.26;
+      const phase = this.animCycle * 1.55 + i * 0.4;
+      const rootFlap = Math.sin(phase) * amp;
+      const outerLag = Math.sin(phase - 0.55) * (amp * 0.65);
+      for (const w of [lw, rw]) {
+        w.root.rotation.x = 0.38;
+        w.root.rotation.z = w.side * (0.16 - rootFlap);
+        w.root.rotation.y = -w.side * 0.2;
+        w.outer.rotation.z = w.side * -outerLag;
+        w.outer.rotation.y = -w.side * 0.12;
+      }
     }
     for (let i = 0; i < this.chimeraHandles.arms.length; i++) {
       const [la, ra] = this.chimeraHandles.arms[i];

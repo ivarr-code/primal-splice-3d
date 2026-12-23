@@ -9,6 +9,382 @@ export type SocketName =
   | 'socket_tail'
   | 'socket_body';
 
+export type AvianWingVariant = 'eagle' | 'owl' | 'ice_eagle';
+
+export interface SculptedWingGeometryPair {
+  readonly innerGeo: THREE.BufferGeometry;
+  readonly outerGeo: THREE.BufferGeometry;
+  readonly wristOffset: readonly [number, number, number];
+}
+
+interface WingPaletteSpec {
+  readonly bone: number;
+  readonly secondaryA: number;
+  readonly secondaryB: number;
+  readonly covert: number;
+  readonly primaryA: number;
+  readonly primaryTip: number;
+  readonly widthScale: number;
+  readonly lengthScale: number;
+  readonly sharpness: number;
+  readonly slotSpread: number;
+}
+
+const WING_PALETTES: Readonly<Record<AvianWingVariant, WingPaletteSpec>> = {
+  eagle: {
+    bone: 0x5c3920,
+    secondaryA: 0x7a4e2e,
+    secondaryB: 0x623d23,
+    covert: 0xf0dfc2,
+    primaryA: 0x4b2d19,
+    primaryTip: 0x26150a,
+    widthScale: 1.0,
+    lengthScale: 1.04,
+    sharpness: 0.94,
+    slotSpread: 1.0,
+  },
+  owl: {
+    bone: 0x6b5645,
+    secondaryA: 0x7d6552,
+    secondaryB: 0x4d3c30,
+    covert: 0xf4e3c1,
+    primaryA: 0x685241,
+    primaryTip: 0x3b2d23,
+    widthScale: 1.24,
+    lengthScale: 0.96,
+    sharpness: 0.62,
+    slotSpread: 0.72,
+  },
+  ice_eagle: {
+    bone: 0xbce3f7,
+    secondaryA: 0xcbe9fa,
+    secondaryB: 0x93d4f6,
+    covert: 0xf8fafc,
+    primaryA: 0x38bdf8,
+    primaryTip: 0x0284c7,
+    widthScale: 0.92,
+    lengthScale: 1.12,
+    sharpness: 1.0,
+    slotSpread: 1.15,
+  },
+};
+
+const SCULPTED_WING_CACHE = new Map<string, SculptedWingGeometryPair>();
+const WILD_WING_CACHE = new Map<string, THREE.BufferGeometry>();
+
+/**
+ * Sculpts a 100% solid, watertight, aerodynamically cambered 3D avian flight feather blade.
+ * Features a subtle central quill ridge (diamond airfoil cross-section) tapering cleanly to a razor tip
+ * along -Z (0 -> -length), with ZERO hollow faces and only ~36 triangles per feather!
+ */
+function createFeatherBladeGeo(
+  length: number,
+  width: number,
+  thickness: number,
+  sharpness: number,
+): THREE.BufferGeometry {
+  const tipKeep = 1.18 - sharpness * 0.58;
+  const fracs = [0.0, 0.14, 0.38, 0.68, 0.88];
+  const wLs = [0.16, 0.5, 0.58, 0.46, 0.24 * tipKeep];
+  const wRs = [0.16, 0.42, 0.48, 0.38, 0.21 * tipKeep];
+  const ths = [0.72, 1.0, 0.9, 0.62, 0.32];
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  // Ring vertices: 4 per station [0: Left, 1: TopQuill, 2: Right, 3: BottomKeel]
+  for (let i = 0; i < fracs.length; i++) {
+    const f = fracs[i];
+    const z = -f * length;
+    const yCamber = Math.sin(f * Math.PI * 0.85) * 0.032 * length;
+    const xl = -wLs[i] * width;
+    const xr = wRs[i] * width;
+    const thTop = ths[i] * thickness;
+    const thBot = thTop * 0.55;
+
+    positions.push(xl, yCamber, z); // 0: Left edge
+    uvs.push(0, f);
+    positions.push(0, yCamber + thTop, z); // 1: Top quill spine
+    uvs.push(0.5, f);
+    positions.push(xr, yCamber, z); // 2: Right edge
+    uvs.push(1, f);
+    positions.push(0, yCamber - thBot, z); // 3: Bottom keel
+    uvs.push(0.5, f);
+  }
+
+  // Base cap center (index = fracs.length * 4) & sharp Tip apex (index = fracs.length * 4 + 1)
+  const baseIdx = fracs.length * 4;
+  positions.push(0, 0, 0);
+  uvs.push(0.5, 0);
+
+  const tipIdx = baseIdx + 1;
+  positions.push(0, 0.008 * length, -length);
+  uvs.push(0.5, 1);
+
+  // Close quill base cap (outward normal +Z)
+  indices.push(baseIdx, 1, 0, baseIdx, 2, 1, baseIdx, 3, 2, baseIdx, 0, 3);
+
+  // Side strips between rings (outward normals on Top-Left, Top-Right, Bot-Right, Bot-Left)
+  for (let i = 0; i < fracs.length - 1; i++) {
+    const r0 = i * 4;
+    const r1 = (i + 1) * 4;
+    for (let s = 0; s < 4; s++) {
+      const sn = (s + 1) % 4;
+      const a = r0 + s;
+      const b = r0 + sn;
+      const c = r1 + sn;
+      const d = r1 + s;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  // Close sharp feather tip pyramid
+  const lastRing = (fracs.length - 1) * 4;
+  for (let s = 0; s < 4; s++) {
+    const sn = (s + 1) % 4;
+    indices.push(lastRing + s, lastRing + sn, tipIdx);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpts a 100% solid, watertight tapered aerodynamic leading-edge wing spar (12 triangles, ZERO spheres!).
+ */
+function createLeadingEdgeGeo(
+  spanX: number,
+  side: -1 | 1,
+  rootChord: number,
+  tipChord: number,
+  sweepZ: number,
+  thickness: number,
+): THREE.BufferGeometry {
+  const x0 = 0;
+  const x1 = side * spanX;
+  const h0 = thickness * 0.5;
+  const h1 = thickness * 0.34;
+  const rc = rootChord * 0.5;
+  const tc = tipChord * 0.5;
+  const z1 = -sweepZ;
+
+  // Build 8 vertices with consistent orientation regardless of side sign
+  const xMin = Math.min(x0, x1);
+  const xMax = Math.max(x0, x1);
+  const isRight = side > 0;
+  const cL = isRight ? rc : tc;
+  const cR = isRight ? tc : rc;
+  const hL = isRight ? h0 : h1;
+  const hR = isRight ? h1 : h0;
+  const zL = isRight ? 0 : z1;
+  const zR = isRight ? z1 : 0;
+
+  // 0..3: left end (xMin), 4..7: right end (xMax) -> [TopFront, TopBack, BotBack, BotFront]
+  const positions = new Float32Array([
+    xMin, hL, zL + cL,
+    xMin, hL, zL - cL,
+    xMin, -hL, zL - cL,
+    xMin, -hL, zL + cL,
+    xMax, hR, zR + cR,
+    xMax, hR, zR - cR,
+    xMax, -hR, zR - cR,
+    xMax, -hR, zR + cR,
+  ]);
+  const indices = [
+    // Top (+Y)
+    0, 4, 5, 0, 5, 1,
+    // Bottom (-Y)
+    3, 2, 6, 3, 6, 7,
+    // Front (+Z)
+    0, 3, 7, 0, 7, 4,
+    // Back (-Z)
+    1, 5, 6, 1, 6, 2,
+    // Left cap (-X)
+    0, 1, 2, 0, 2, 3,
+    // Right cap (+X)
+    4, 7, 6, 4, 6, 5,
+  ];
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Shared cached 2-segment sculpted feathered wing builder (`innerWing` + `outerWing`)
+ * used by Player Chimera, Rival/Ghost/Prime Chimeras, and wild birds (only 2 draw calls per wing!).
+ */
+export function getSculptedAvianWingGeometries(
+  variant: AvianWingVariant,
+  side: -1 | 1,
+): SculptedWingGeometryPair {
+  const key = `${variant}_${side}`;
+  const existing = SCULPTED_WING_CACHE.get(key);
+  if (existing) return existing;
+
+  const pal = WING_PALETTES[variant];
+  const s = side;
+  const innerSpan = 0.68 * pal.lengthScale;
+  const wristOffset: [number, number, number] = [s * innerSpan, 0.055, -0.06];
+
+  // -------------------- 1. INNER WING (Shoulder -> Wrist) --------------------
+  const innerParts: ColoredPart[] = [
+    // Flat leading-edge humerus/forearm spar
+    {
+      geometry: createLeadingEdgeGeo(innerSpan * 1.02, s, 0.14, 0.1, 0.06, 0.055),
+      color: pal.bone,
+      position: [0, 0.02, 0.03],
+      rotation: [0, 0, s * 0.06],
+    },
+  ];
+
+  // Row 1: 7 overlapping flat Secondary Flight Feathers
+  const secCount = 7;
+  for (let i = 0; i < secCount; i++) {
+    const t = i / (secCount - 1);
+    const fx = s * (0.07 + t * (innerSpan - 0.08));
+    const fz = -0.02 - t * 0.04;
+    const fLen = (0.48 + Math.sin(t * Math.PI * 0.85) * 0.24) * pal.lengthScale;
+    const fW = 0.145 * pal.widthScale;
+    const yaw = -s * (0.08 + t * 0.24);
+    const pitch = -0.05 - t * 0.04;
+    innerParts.push({
+      geometry: createFeatherBladeGeo(fLen, fW, 0.016, pal.sharpness),
+      color: i % 2 === 0 ? pal.secondaryA : pal.secondaryB,
+      position: [fx, 0.015 + t * 0.03, fz],
+      rotation: [pitch, yaw, s * 0.04],
+    });
+  }
+
+  // Row 2: 6 shorter layered Upper Covert Feathers bridging leading edge seamlessly
+  const covCount = 6;
+  for (let i = 0; i < covCount; i++) {
+    const t = i / (covCount - 1);
+    const fx = s * (0.06 + t * (innerSpan - 0.1));
+    const fz = 0.01 - t * 0.03;
+    const fLen = (0.28 + Math.sin(t * Math.PI * 0.9) * 0.11) * pal.lengthScale;
+    const fW = 0.15 * pal.widthScale;
+    const yaw = -s * (0.05 + t * 0.18);
+    innerParts.push({
+      geometry: createFeatherBladeGeo(fLen, fW, 0.015, pal.sharpness * 0.85),
+      color: pal.covert,
+      position: [fx, 0.04 + t * 0.025, fz],
+      rotation: [-0.03, yaw, s * 0.05],
+    });
+  }
+
+  const innerGeo = mergeColoredParts(innerParts);
+  for (const p of innerParts) p.geometry.dispose();
+
+  // -------------------- 2. OUTER WING (Wrist -> Slotted Wingtip) --------------------
+  const outerSpan = 0.62 * pal.lengthScale;
+  const outerParts: ColoredPart[] = [
+    // Tapered outer carpal leading-edge spar
+    {
+      geometry: createLeadingEdgeGeo(outerSpan, s, 0.1, 0.035, 0.12, 0.044),
+      color: pal.bone,
+      position: [0, 0.015, 0.02],
+      rotation: [0, 0, s * 0.03],
+    },
+  ];
+
+  // 7 Fanned Primary Flight Feathers with crisp aerodynamic slotted wingtips!
+  const priCount = 7;
+  for (let i = 0; i < priCount; i++) {
+    const t = i / (priCount - 1); // 0 = near wrist, 1 = longest outer razor primary
+    const fx = s * (0.04 + t * outerSpan * 0.92);
+    const fz = -t * 0.09;
+    const fLen = (0.64 + Math.sin(t * Math.PI * 0.72) * 0.34 + t * 0.14) * pal.lengthScale;
+    // Outer slotted primaries slightly narrower for crisp distinct feather gaps
+    const slotNarrow = i >= 3 ? 0.84 : 1.0;
+    const fW = 0.132 * pal.widthScale * slotNarrow;
+    // Fan outward progressively from wrist (~24 deg) to sleek swept wingtip (~78 deg)
+    const fanYaw = -s * (0.36 + t * 0.92 * pal.slotSpread);
+    const tipCurlUp = i >= 4 ? s * (0.08 + (i - 4) * 0.055) : s * 0.03;
+    outerParts.push({
+      geometry: createFeatherBladeGeo(fLen, fW, 0.015, pal.sharpness),
+      color: i >= 4 ? pal.primaryTip : pal.primaryA,
+      position: [fx, 0.01 + (i >= 4 ? (i - 3) * 0.012 : 0), fz],
+      rotation: [-0.04, fanYaw, tipCurlUp],
+    });
+  }
+
+  // 4 Outer Primary Coverts seamlessly covering the wrist hinge
+  for (let i = 0; i < 4; i++) {
+    const t = i / 3;
+    const fx = s * (0.02 + t * outerSpan * 0.65);
+    const fz = -t * 0.05;
+    const fLen = (0.36 - t * 0.08) * pal.lengthScale;
+    const fW = 0.135 * pal.widthScale;
+    outerParts.push({
+      geometry: createFeatherBladeGeo(fLen, fW, 0.014, pal.sharpness * 0.85),
+      color: variant === 'owl' && i % 2 === 1 ? pal.secondaryB : pal.covert,
+      position: [fx, 0.035, fz],
+      rotation: [-0.02, -s * (0.28 + t * 0.48), s * 0.04],
+    });
+  }
+
+  const outerGeo = mergeColoredParts(outerParts);
+  for (const p of outerParts) p.geometry.dispose();
+
+  const pair: SculptedWingGeometryPair = { innerGeo, outerGeo, wristOffset };
+  SCULPTED_WING_CACHE.set(key, pair);
+  return pair;
+}
+
+/**
+ * Merged single-draw-call sculpted wing geometry for wild birds (`eagle`, `owl`, `ice_eagle`).
+ */
+export function getSculptedAvianWildWingGeometry(
+  variant: AvianWingVariant,
+  side: -1 | 1,
+): THREE.BufferGeometry {
+  const key = `wild_${variant}_${side}`;
+  const existing = WILD_WING_CACHE.get(key);
+  if (existing) return existing;
+
+  const pair = getSculptedAvianWingGeometries(variant, side);
+  const [wx, wy, wz] = pair.wristOffset;
+  const merged = mergeColoredParts([
+    { geometry: pair.innerGeo, color: 0xffffff, position: [0, 0, 0] },
+    { geometry: pair.outerGeo, color: 0xffffff, position: [wx, wy, wz], rotation: [0, 0, side * 0.04] },
+  ]);
+  // Preserve original vertex colors from innerGeo & outerGeo (mergeColoredParts multiplies only when needed,
+  // so copy exact color attributes directly for faithful multi-tone feather plumage!)
+  const inCol = pair.innerGeo.getAttribute('color') as THREE.BufferAttribute;
+  const outCol = pair.outerGeo.getAttribute('color') as THREE.BufferAttribute;
+  const mergedColors = new Float32Array((inCol.count + outCol.count) * 3);
+  mergedColors.set(inCol.array as Float32Array, 0);
+  mergedColors.set(outCol.array as Float32Array, inCol.count * 3);
+  merged.setAttribute('color', new THREE.BufferAttribute(mergedColors, 3));
+
+  WILD_WING_CACHE.set(key, merged);
+  return merged;
+}
+
+/** Flat fanned avian tail feathers (replaces old flattened-sphere tail blob on wild birds!). */
+function createFannedTailParts(colorMain: number, colorTip: number, yPos: number, zPos: number): ColoredPart[] {
+  const parts: ColoredPart[] = [];
+  for (let i = -2; i <= 2; i++) {
+    const yaw = i * 0.16;
+    const len = 0.56 - Math.abs(i) * 0.05;
+    parts.push({
+      geometry: createFeatherBladeGeo(len, 0.16, 0.016, 0.78),
+      color: Math.abs(i) === 2 ? colorTip : colorMain,
+      position: [i * 0.055, yPos, zPos],
+      rotation: [0.1, yaw, 0],
+    });
+  }
+  return parts;
+}
+
 export interface PlayerRigParts {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -594,7 +970,11 @@ export class AssetFactory {
     upperChest.castShadow = true;
     baseTorsoVisual.add(upperChest);
 
-    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.055, 6, 14), bootMat);
+    const rimFactory = TextureFactory.getInstance();
+    const beltMat = rimFactory.applyCreatureRimLighting(bootMat.clone());
+    const neckSkinMat = rimFactory.applyCreatureRimLighting(skinMat.clone());
+
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.225, 0.055, 6, 14), beltMat);
     belt.rotation.x = Math.PI / 2;
     belt.scale.set(1.04, 0.76, 1.0);
     belt.position.set(0, 0.04, 0);
@@ -611,7 +991,7 @@ export class AssetFactory {
     collar.position.set(0, 0.63, 0.01);
     baseTorsoVisual.add(collar);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.14, 8), skinMat);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.14, 8), neckSkinMat);
     neck.position.set(0, 0.67, 0);
     neck.castShadow = true;
     baseTorsoVisual.add(neck);
@@ -808,7 +1188,18 @@ export class AssetFactory {
         socket_tail: socketTail,
         socket_body: socketBody,
       },
-      materials: [skinMat, hairMat, tunicMat, vestAccentMat, armSleeveMat, armSkinMat, pantsMat, bootMat],
+      materials: [
+        skinMat,
+        hairMat,
+        tunicMat,
+        vestAccentMat,
+        beltMat,
+        neckSkinMat,
+        armSleeveMat,
+        armSkinMat,
+        pantsMat,
+        bootMat,
+      ],
     };
   }
 
@@ -1239,6 +1630,7 @@ export class AssetFactory {
       }
 
       case 'eagle': {
+        const tailParts = createFannedTailParts(accent, 0x3b2415, 0.32, -0.44);
         const body = mergeColoredParts([
           // Streamlined avian teardrop torso
           { geometry: new THREE.SphereGeometry(0.35, 8, 6), color: primary, position: [0, 0.36, 0], scale: [0.88, 0.78, 1.52] },
@@ -1248,28 +1640,19 @@ export class AssetFactory {
           { geometry: makeTube([[0, 0.52, 0.7], [0, 0.5, 0.86], [0, 0.41, 0.92]], 0.055, 8, 7), color: 0xf5b82e },
           { geometry: new THREE.SphereGeometry(0.035, 6, 5), color: dark, position: [-0.13, 0.56, 0.62] },
           { geometry: new THREE.SphereGeometry(0.035, 6, 5), color: dark, position: [0.13, 0.56, 0.62] },
-          // Layered curved tail feathers fan
-          { geometry: new THREE.SphereGeometry(0.26, 7, 5), color: accent, position: [0, 0.32, -0.68], rotation: [0.12, 0, 0], scale: [1.05, 0.16, 1.25] },
+          ...tailParts,
           // Curved talons
           { geometry: new THREE.ConeGeometry(0.06, 0.22, 6), color: 0xf5b82e, position: [-0.14, 0.06, 0.05], rotation: [Math.PI, 0, 0] },
           { geometry: new THREE.ConeGeometry(0.06, 0.22, 6), color: 0xf5b82e, position: [0.14, 0.06, 0.05], rotation: [Math.PI, 0, 0] },
         ]);
-        const leftWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.45, 7, 5), color: primary, position: [-0.42, 0.02, 0], scale: [1.15, 0.16, 0.58] },
-          { geometry: new THREE.SphereGeometry(0.42, 7, 5), color: 0x452b19, position: [-1.05, 0, -0.08], rotation: [0, 0.18, -0.08], scale: [1.08, 0.13, 0.44] },
-          { geometry: new THREE.CapsuleGeometry(0.06, 0.32, 3, 6), color: 0x3b2415, position: [-1.42, -0.02, -0.14], rotation: [0, 0.28, Math.PI / 2], scale: [0.6, 1, 1] },
-        ]);
-        const rightWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.45, 7, 5), color: primary, position: [0.42, 0.02, 0], scale: [1.15, 0.16, 0.58] },
-          { geometry: new THREE.SphereGeometry(0.42, 7, 5), color: 0x452b19, position: [1.05, 0, -0.08], rotation: [0, -0.18, 0.08], scale: [1.08, 0.13, 0.44] },
-          { geometry: new THREE.CapsuleGeometry(0.06, 0.32, 3, 6), color: 0x3b2415, position: [1.42, -0.02, -0.14], rotation: [0, -0.28, Math.PI / 2], scale: [0.6, 1, 1] },
-        ]);
+        const leftWing = getSculptedAvianWildWingGeometry('eagle', -1).clone();
+        const rightWing = getSculptedAvianWildWingGeometry('eagle', 1).clone();
         return {
           body,
           leftWing,
           rightWing,
-          wingX: 0.28,
-          wingY: 0.42,
+          wingX: 0.24,
+          wingY: 0.44,
           hpBarHeight: 1.45,
         };
       }
@@ -1616,6 +1999,7 @@ export class AssetFactory {
       case 'owl': {
         const darkFeather = 0x4b3b30;
         const eyeYellow = 0xfde047;
+        const tailParts = createFannedTailParts(darkFeather, accent, 0.24, -0.34);
         const body = mergeColoredParts([
           { geometry: new THREE.SphereGeometry(0.44, 8, 6), color: primary, position: [0, 0.34, 0], scale: [1.0, 1.15, 1.05] },
           { geometry: new THREE.SphereGeometry(0.35, 7, 6), color: accent, position: [0, 0.3, 0.2], scale: [0.95, 1.0, 0.65] },
@@ -1626,16 +2010,10 @@ export class AssetFactory {
           { geometry: new THREE.SphereGeometry(0.068, 6, 5), color: eyeYellow, position: [-0.12, 0.75, 0.46] },
           { geometry: new THREE.SphereGeometry(0.068, 6, 5), color: eyeYellow, position: [0.12, 0.75, 0.46] },
           { geometry: new THREE.ConeGeometry(0.065, 0.18, 6), color: 0xf59e0b, position: [0, 0.66, 0.52], rotation: [Math.PI / 2 + 0.3, 0, 0] },
-          { geometry: new THREE.SphereGeometry(0.26, 6, 5), color: darkFeather, position: [0, 0.24, -0.56], rotation: [-0.18, 0, 0], scale: [1.0, 0.18, 1.15] },
+          ...tailParts,
         ]);
-        const leftWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.56, 7, 5), color: primary, position: [-0.56, 0, -0.02], scale: [1.1, 0.14, 0.56] },
-          { geometry: new THREE.SphereGeometry(0.42, 7, 5), color: accent, position: [-1.18, 0, -0.08], scale: [1.0, 0.12, 0.48] },
-        ]);
-        const rightWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.56, 7, 5), color: primary, position: [0.56, 0, -0.02], scale: [1.1, 0.14, 0.56] },
-          { geometry: new THREE.SphereGeometry(0.42, 7, 5), color: accent, position: [1.18, 0, -0.08], scale: [1.0, 0.12, 0.48] },
-        ]);
+        const leftWing = getSculptedAvianWildWingGeometry('owl', -1).clone();
+        const rightWing = getSculptedAvianWildWingGeometry('owl', 1).clone();
         const nightEyesGeo = mergeColoredParts([
           { geometry: new THREE.SphereGeometry(0.072, 6, 5), color: eyeYellow, position: [-0.12, 0.75, 0.48] },
           { geometry: new THREE.SphereGeometry(0.072, 6, 5), color: eyeYellow, position: [0.12, 0.75, 0.48] },
@@ -2025,32 +2403,25 @@ export class AssetFactory {
       }
 
       case 'ice_eagle': {
+        const tailParts = createFannedTailParts(0xf8fafc, accent, 0.32, -0.44);
         const body = mergeColoredParts([
           { geometry: new THREE.SphereGeometry(0.36, 8, 6), color: primary, position: [0, 0.36, 0], scale: [0.88, 0.78, 1.54] },
           { geometry: new THREE.SphereGeometry(0.23, 8, 6), color: 0xffffff, position: [0, 0.52, 0.52], scale: [0.95, 0.95, 1.08] },
           { geometry: makeTube([[0, 0.52, 0.7], [0, 0.5, 0.86], [0, 0.41, 0.92]], 0.055, 8, 7), color: 0x38bdf8 },
           { geometry: new THREE.SphereGeometry(0.036, 6, 5), color: 0x0ea5e9, position: [-0.13, 0.56, 0.62] },
           { geometry: new THREE.SphereGeometry(0.036, 6, 5), color: 0x0ea5e9, position: [0.13, 0.56, 0.62] },
-          { geometry: new THREE.SphereGeometry(0.28, 7, 5), color: accent, position: [0, 0.32, -0.68], rotation: [0.12, 0, 0], scale: [1.05, 0.16, 1.25] },
+          ...tailParts,
           { geometry: new THREE.ConeGeometry(0.06, 0.22, 6), color: 0x38bdf8, position: [-0.14, 0.06, 0.05], rotation: [Math.PI, 0, 0] },
           { geometry: new THREE.ConeGeometry(0.06, 0.22, 6), color: 0x38bdf8, position: [0.14, 0.06, 0.05], rotation: [Math.PI, 0, 0] },
         ]);
-        const leftWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.46, 7, 5), color: primary, position: [-0.42, 0.02, 0], scale: [1.18, 0.16, 0.58] },
-          { geometry: new THREE.SphereGeometry(0.44, 7, 5), color: accent, position: [-1.06, 0, -0.08], rotation: [0, 0.18, -0.08], scale: [1.1, 0.13, 0.44] },
-          { geometry: new THREE.CapsuleGeometry(0.06, 0.34, 3, 6), color: 0x7dd3fc, position: [-1.44, -0.02, -0.14], rotation: [0, 0.28, Math.PI / 2], scale: [0.6, 1, 1] },
-        ]);
-        const rightWing = mergeColoredParts([
-          { geometry: new THREE.SphereGeometry(0.46, 7, 5), color: primary, position: [0.42, 0.02, 0], scale: [1.18, 0.16, 0.58] },
-          { geometry: new THREE.SphereGeometry(0.44, 7, 5), color: accent, position: [1.06, 0, -0.08], rotation: [0, -0.18, 0.08], scale: [1.1, 0.13, 0.44] },
-          { geometry: new THREE.CapsuleGeometry(0.06, 0.34, 3, 6), color: 0x7dd3fc, position: [1.44, -0.02, -0.14], rotation: [0, -0.28, Math.PI / 2], scale: [0.6, 1, 1] },
-        ]);
+        const leftWing = getSculptedAvianWildWingGeometry('ice_eagle', -1).clone();
+        const rightWing = getSculptedAvianWildWingGeometry('ice_eagle', 1).clone();
         return {
           body,
           leftWing,
           rightWing,
-          wingX: 0.28,
-          wingY: 0.42,
+          wingX: 0.24,
+          wingY: 0.44,
           hpBarHeight: 1.45,
         };
       }
