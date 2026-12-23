@@ -14,6 +14,29 @@ import {
   type ScoreCardInput,
 } from '../systems/ScoreShareService';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  readonly userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
+function isRunningStandalone(): boolean {
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    nav.standalone === true
+  );
+}
+
+function isIosSafariBrowser(): boolean {
+  const ua = window.navigator.userAgent;
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
+  const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+  return isIos && isSafari;
+}
+
 export interface LeaderboardPanelCallbacks {
   onStartNew: () => void;
   onStartDaily: () => void;
@@ -23,6 +46,7 @@ export interface LeaderboardPanelCallbacks {
   onOpenSettings: () => void;
   onCloseSettings: () => void;
   onSettingsChange: (next: GameSettings) => void;
+  onReplayTutorial: () => void;
   onOpenCodex: () => void;
   onPlayAgain: () => void;
   onBackToMenu: () => void;
@@ -114,6 +138,12 @@ export class LeaderboardPanel {
   private readonly startRankBtnEl: HTMLButtonElement;
   private readonly startSettingsBtnEl: HTMLButtonElement;
   private readonly startCodexBtnEl: HTMLButtonElement;
+  private readonly installPwaBtnEl: HTMLButtonElement;
+  private readonly iosInstallHintEl: HTMLElement;
+  private readonly replayTutorialBtnEl: HTMLButtonElement;
+  private deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+  private readonly onBeforeInstallPromptBound: (e: Event) => void;
+  private readonly onAppInstalledBound: () => void;
 
   private readonly rankOverlayEl: HTMLElement;
   private readonly rankTitleEl: HTMLElement;
@@ -195,6 +225,8 @@ export class LeaderboardPanel {
     nameLabel.textContent = 'Nama Pemburu';
 
     this.nameInputEl = document.createElement('input');
+    this.nameInputEl.id = 'player-name-input';
+    this.nameInputEl.name = 'playerName';
     this.nameInputEl.type = 'text';
     this.nameInputEl.className = 'start-name-input';
     this.nameInputEl.maxLength = 24;
@@ -264,9 +296,43 @@ export class LeaderboardPanel {
     this.startCodexBtnEl.addEventListener('click', () => this.callbacks.onOpenCodex());
 
     secondaryRow.append(this.startRankBtnEl, this.startSettingsBtnEl);
-    actions.append(this.continueBtnEl, primaryRow, this.startCodexBtnEl, secondaryRow);
-    startCard.append(titleWrap, nameGroup, actions);
+
+    this.installPwaBtnEl = document.createElement('button');
+    this.installPwaBtnEl.type = 'button';
+    this.installPwaBtnEl.className = 'menu-btn menu-btn--install';
+    this.installPwaBtnEl.textContent = '⬇ Install Aplikasi';
+    this.installPwaBtnEl.hidden = true;
+    this.installPwaBtnEl.addEventListener('click', () => void this.handleInstallPwa());
+
+    this.iosInstallHintEl = document.createElement('p');
+    this.iosInstallHintEl.className = 'ios-install-hint';
+    this.iosInstallHintEl.textContent =
+      'Tip iOS: Tekan Bagikan lalu Tambah ke Layar Utama untuk layar penuh';
+    this.iosInstallHintEl.hidden = !(isIosSafariBrowser() && !isRunningStandalone());
+
+    actions.append(
+      this.continueBtnEl,
+      primaryRow,
+      this.startCodexBtnEl,
+      secondaryRow,
+      this.installPwaBtnEl,
+    );
+    startCard.append(titleWrap, nameGroup, actions, this.iosInstallHintEl);
     this.startOverlayEl.appendChild(startCard);
+
+    this.onBeforeInstallPromptBound = (event: Event) => {
+      event.preventDefault();
+      if (isRunningStandalone()) return;
+      this.deferredInstallPrompt = event as BeforeInstallPromptEvent;
+      this.installPwaBtnEl.hidden = false;
+    };
+    this.onAppInstalledBound = () => {
+      this.deferredInstallPrompt = null;
+      this.installPwaBtnEl.hidden = true;
+      this.iosInstallHintEl.hidden = true;
+    };
+    window.addEventListener('beforeinstallprompt', this.onBeforeInstallPromptBound);
+    window.addEventListener('appinstalled', this.onAppInstalledBound);
 
     // 2. Leaderboard / Pause Modal
     this.rankOverlayEl = document.createElement('div');
@@ -529,7 +595,34 @@ export class LeaderboardPanel {
 
     audioGroup.append(audioHeading, bgmRow.row, sfxRow.row, voiceRow.row);
 
-    settingsDialog.append(settingsHead, sensGroup, shakeGroup, gfxGroup, cutGroup, audioGroup);
+    // Setting 6: Replay 30s Micro-Tutorial
+    const tutorialGroup = document.createElement('div');
+    tutorialGroup.className = 'setting-item setting-item--inline';
+    const tutorialLabelWrap = document.createElement('div');
+    tutorialLabelWrap.innerHTML =
+      '<div class="setting-label">Panduan Cepat (30 Detik)</div><div class="setting-hint">Tampilkan ulang 4 langkah kontrol, berburu, mutasi & skill</div>';
+    this.replayTutorialBtnEl = document.createElement('button');
+    this.replayTutorialBtnEl.type = 'button';
+    this.replayTutorialBtnEl.className = 'setting-replay-btn';
+    this.replayTutorialBtnEl.textContent = 'Ulangi Panduan';
+    this.replayTutorialBtnEl.addEventListener('click', () => {
+      this.callbacks.onReplayTutorial();
+      this.replayTutorialBtnEl.textContent = '✓ Siap Dimulai';
+      window.setTimeout(() => {
+        this.replayTutorialBtnEl.textContent = 'Ulangi Panduan';
+      }, 1800);
+    });
+    tutorialGroup.append(tutorialLabelWrap, this.replayTutorialBtnEl);
+
+    settingsDialog.append(
+      settingsHead,
+      sensGroup,
+      shakeGroup,
+      gfxGroup,
+      cutGroup,
+      audioGroup,
+      tutorialGroup,
+    );
     this.settingsOverlayEl.appendChild(settingsDialog);
 
     // 3. Upgraded "Tumbang" Game Over Overlay
@@ -851,10 +944,27 @@ export class LeaderboardPanel {
       this.lastPreviewObjectUrl = null;
     }
     window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('beforeinstallprompt', this.onBeforeInstallPromptBound);
+    window.removeEventListener('appinstalled', this.onAppInstalledBound);
     this.startOverlayEl.remove();
     this.rankOverlayEl.remove();
     this.settingsOverlayEl.remove();
     this.gameOverOverlayEl.remove();
+  }
+
+  private async handleInstallPwa(): Promise<void> {
+    if (!this.deferredInstallPrompt) return;
+    const promptEv = this.deferredInstallPrompt;
+    this.deferredInstallPrompt = null;
+    try {
+      await promptEv.prompt();
+      const choice = await promptEv.userChoice;
+      if (choice.outcome === 'accepted') {
+        this.installPwaBtnEl.hidden = true;
+      }
+    } catch {
+      this.installPwaBtnEl.hidden = true;
+    }
   }
 
   private buildScoreCardInput(): ScoreCardInput | null {

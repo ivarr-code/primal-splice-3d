@@ -1,10 +1,25 @@
 {
   "name": "Primal Splice",
   "short_name": "Primal Splice",
-  "description": "3D Low-Poly Chimera Sandbox Adventure",
+  "description": "3D Open-World Chimera Evolution Sandbox",
   "start_url": "/",
+  "scope": "/",
   "display": "fullscreen",
   "orientation": "landscape",
-  "background_color": "#0b141f",
-  "theme_color": "#7ec8e3"
+  "theme_color": "#0b141a",
+  "background_color": "#0b141a",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

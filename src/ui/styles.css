@@ -3671,3 +3671,233 @@ body,
     font-size: 9.5px;
   }
 }
+
+/* ================================================================
+   Phase 14: 30s Micro-Tutorial Pill, PWA Install & Settings Replay
+   ================================================================ */
+.tutorial-pill-wrap {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 44vw);
+  z-index: 22;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.tutorial-pill-wrap[hidden] {
+  display: none !important;
+}
+
+.tutorial-pill-wrap.is-step-flash .tutorial-pill {
+  animation: tutorialStepPop 0.36s ease;
+}
+
+@keyframes tutorialStepPop {
+  0% {
+    transform: scale(0.96);
+    border-color: rgba(94, 234, 212, 0.95);
+  }
+  50% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.tutorial-pill {
+  padding: 8px 12px 7px;
+  border-radius: 13px;
+  background: rgba(10, 22, 31, 0.84);
+  border: 1px solid rgba(94, 234, 212, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tutorial-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tutorial-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.tutorial-step-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(94, 234, 212, 0.2);
+  border: 1px solid rgba(94, 234, 212, 0.55);
+  color: #99f6e4;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.tutorial-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tutorial-skip-btn {
+  pointer-events: auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+
+.tutorial-skip-btn:hover {
+  background: rgba(51, 65, 85, 0.9);
+  color: #ffffff;
+}
+
+.tutorial-text {
+  font-size: 11.5px;
+  line-height: 1.32;
+  color: #dbeafe;
+  font-weight: 600;
+}
+
+.tutorial-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.tutorial-progress-fill {
+  height: 100%;
+  width: 25%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2dd4bf, #38bdf8);
+  transition: width 0.25s ease;
+}
+
+.tutorial-tip-wrap {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 46vw);
+  z-index: 23;
+  pointer-events: none;
+}
+
+.tutorial-tip-wrap[hidden] {
+  display: none !important;
+}
+
+.tutorial-tip-pill {
+  padding: 8px 13px;
+  border-radius: 12px;
+  background: rgba(20, 18, 36, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+  line-height: 1.32;
+}
+
+.menu-btn--install {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(56, 189, 248, 0.22));
+  border-color: rgba(94, 234, 212, 0.58);
+  color: #ccfbf1;
+  font-weight: 800;
+}
+
+.menu-btn--install:hover {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(56, 189, 248, 0.34));
+}
+
+.menu-btn--install[hidden] {
+  display: none !important;
+}
+
+.ios-install-hint {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: rgba(186, 230, 253, 0.78);
+  text-align: center;
+}
+
+.ios-install-hint[hidden] {
+  display: none !important;
+}
+
+.setting-replay-btn {
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(94, 234, 212, 0.55);
+  background: rgba(15, 58, 66, 0.65);
+  color: #99f6e4;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.setting-replay-btn:hover {
+  background: rgba(20, 83, 94, 0.85);
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .tutorial-pill-wrap,
+  .tutorial-tip-wrap {
+    top: calc(6px + env(safe-area-inset-top));
+    width: min(300px, 38vw);
+  }
+
+  .tutorial-pill {
+    padding: 5px 9px 5px;
+    border-radius: 10px;
+    gap: 3px;
+  }
+
+  .tutorial-step-badge {
+    padding: 1px 5px;
+    font-size: 8.5px;
+  }
+
+  .tutorial-title {
+    font-size: 10.5px;
+  }
+
+  .tutorial-skip-btn {
+    padding: 1px 7px;
+    font-size: 9.5px;
+  }
+
+  .tutorial-text {
+    font-size: 9.5px;
+    line-height: 1.24;
+  }
+
+  .hud-toast-stack {
+    max-width: min(300px, 38vw);
+  }
+}

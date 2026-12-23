@@ -32,6 +32,7 @@ import {
   TouchControls,
   tryLockLandscape,
 } from '../ui/TouchControls';
+import { TutorialOverlay } from '../ui/TutorialOverlay';
 import { VictoryModal } from '../ui/VictoryModal';
 
 export interface EngineMountTargets {
@@ -80,6 +81,7 @@ export class GameEngine {
   readonly victoryModal: VictoryModal;
   readonly leaderboardPanel: LeaderboardPanel;
   readonly codexModal: CodexModal;
+  readonly tutorial: TutorialOverlay;
   readonly touchControls: TouchControls;
 
   private readonly sunLight: THREE.DirectionalLight;
@@ -283,6 +285,7 @@ export class GameEngine {
         this.currentSettings = this.saveManager.saveSettings(next);
         this.applySettings(this.currentSettings);
       },
+      onReplayTutorial: () => this.handleReplayTutorial(),
       onOpenCodex: () => this.openCodexModal(),
       onPlayAgain: () => this.startNewRun(this.dailyChallenge.isActiveRun()),
       onBackToMenu: () => this.returnToStartMenu(),
@@ -293,6 +296,12 @@ export class GameEngine {
     this.leaderboardPanel.setCodexPercent(this.codex.getCompletionPercent());
 
     this.codexModal = new CodexModal(targets.hudRoot, this.codex, () => this.closeCodexModal());
+
+    // Phase 14: 30s Non-Blocking Micro-Tutorial (auto-completed for returning veterans)
+    this.tutorial = new TutorialOverlay(targets.hudRoot, this.events);
+    this.tutorial.autoCompleteForVeteranIfNeeded(
+      this.saveManager.hasValidSave() || this.codex.getCompletionPercent() > 0,
+    );
 
     this.touchControls = new TouchControls(targets.touchRoot, this.input);
     this.touchControls.onOrientationPauseChange((paused) => {
@@ -318,11 +327,13 @@ export class GameEngine {
       }),
       this.events.on('mutation:purgeRequired', () => {
         this.input.setInputLocked(true);
+        this.tutorial.setGameplayVisible(false);
         this.touchControls.setGameplayVisible(false);
       }),
       this.events.on('mutation:modalClosed', () => {
         if (this.mode === 'playing' && !this.mutationCutscene.isActive()) {
           this.input.setInputLocked(false);
+          this.tutorial.setGameplayVisible(true);
           this.touchControls.setGameplayVisible(true);
         }
       }),
@@ -333,12 +344,14 @@ export class GameEngine {
         }
         this.input.setInputLocked(true);
         this.hud.setGameplayVisible(false);
+        this.tutorial.setGameplayVisible(false);
         this.touchControls.setGameplayVisible(false);
         this.audio.setBgmDucked(true);
         this.mutationCutscene.start(req, () => {
           this.audio.setBgmDucked(this.mode === 'paused');
           if (this.mode === 'playing') {
             this.hud.setGameplayVisible(true);
+            this.tutorial.setGameplayVisible(true);
             this.touchControls.setGameplayVisible(true);
             this.input.setInputLocked(this.orientationPaused || this.mutations.isPurgeModalOpen());
           }
@@ -465,6 +478,7 @@ export class GameEngine {
     }
     this.engineUnsubscribers.length = 0;
     this.touchControls.dispose();
+    this.tutorial.dispose();
     this.codexModal.dispose();
     this.victoryModal.dispose();
     this.leaderboardPanel.dispose();
@@ -595,6 +609,7 @@ export class GameEngine {
     if (this.mode === 'playing') {
       this.mode = 'paused';
       this.input.setInputLocked(true);
+      this.tutorial.setGameplayVisible(false);
       this.touchControls.setGameplayVisible(false);
       this.audio.setBgmDucked(true);
       this.saveCurrentRun();
@@ -607,10 +622,25 @@ export class GameEngine {
     if (this.mode === 'paused' && !this.settingsOpenedFromRank) {
       this.mode = 'playing';
       this.input.setInputLocked(false);
+      this.tutorial.setGameplayVisible(true);
       this.touchControls.setGameplayVisible(true);
       this.audio.setBgmDucked(false);
     }
     this.settingsOpenedFromRank = false;
+  }
+
+  private handleReplayTutorial(): void {
+    this.tutorial.replayFromSettings(this.player.position.x, this.player.position.z);
+    if (this.mode === 'paused') {
+      this.leaderboardPanel.hideSettings();
+      this.leaderboardPanel.hideLeaderboard();
+      this.settingsOpenedFromRank = false;
+      this.mode = 'playing';
+      this.input.setInputLocked(this.orientationPaused);
+      this.tutorial.setGameplayVisible(true);
+      this.touchControls.setGameplayVisible(true);
+      this.audio.setBgmDucked(false);
+    }
   }
 
   private openCodexModal(): void {
@@ -618,6 +648,7 @@ export class GameEngine {
     if (this.mode === 'playing') {
       this.mode = 'paused';
       this.input.setInputLocked(true);
+      this.tutorial.setGameplayVisible(false);
       this.touchControls.setGameplayVisible(false);
       this.audio.setBgmDucked(true);
       this.saveCurrentRun();
@@ -630,6 +661,7 @@ export class GameEngine {
     if (this.codexOpenedFromPlaying && this.mode === 'paused') {
       this.mode = 'playing';
       this.input.setInputLocked(false);
+      this.tutorial.setGameplayVisible(true);
       this.touchControls.setGameplayVisible(true);
       this.audio.setBgmDucked(false);
     }
@@ -664,6 +696,7 @@ export class GameEngine {
     this.audio.music.resetToCalm();
     this.input.setInputLocked(true);
     this.hud.setGameplayVisible(false);
+    this.tutorial.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
     this.leaderboardPanel.showStartScreen(
       this.saveManager.load(),
@@ -730,6 +763,8 @@ export class GameEngine {
     this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
+    this.tutorial.startIfNeeded(this.player.position.x, this.player.position.z);
+    this.tutorial.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
 
     if (isDaily) {
@@ -797,6 +832,8 @@ export class GameEngine {
     this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
+    this.tutorial.startIfNeeded(this.player.position.x, this.player.position.z);
+    this.tutorial.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
     const wtNote = wt > 1 ? ` • WT ${formatRomanWorldTier(wt)}` : '';
     this.events.emit('hud:toast', {
@@ -810,6 +847,7 @@ export class GameEngine {
     this.timeScale = 1.0;
     this.victorySlowMoTimer = 0;
     this.input.setInputLocked(true);
+    this.tutorial.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
     this.audio.setBgmDucked(true);
     if (document.pointerLockElement) {
@@ -908,6 +946,7 @@ export class GameEngine {
   private async openPauseLeaderboard(): Promise<void> {
     this.mode = 'paused';
     this.input.setInputLocked(true);
+    this.tutorial.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
     this.audio.setBgmDucked(true);
     this.saveCurrentRun();
@@ -924,6 +963,7 @@ export class GameEngine {
     if (this.mode === 'paused') {
       this.mode = 'playing';
       this.input.setInputLocked(false);
+      this.tutorial.setGameplayVisible(true);
       this.touchControls.setGameplayVisible(true);
       this.audio.setBgmDucked(false);
     }
@@ -934,6 +974,7 @@ export class GameEngine {
     this.mode = 'gameover';
     this.timeScale = 1.0;
     this.input.setInputLocked(true);
+    this.tutorial.setGameplayVisible(false);
     this.touchControls.setGameplayVisible(false);
 
     // Clear active save immediately so defeated runs cannot be resumed
@@ -1164,6 +1205,15 @@ export class GameEngine {
       const coldMult = this.dailyChallenge.hasModifier('deep_freeze') ? 1.8 : 1.0;
       this.player.updateColdGauge(simDt, isNight, this.weather.isStorm(), coldMult);
       this.player.update(simDt, this.moveBuffer, cameraYaw);
+      if (this.mode === 'playing' && !this.player.isDead) {
+        this.tutorial.update(
+          simDt,
+          this.player.position.x,
+          this.player.position.z,
+          this.cameraLookBuffer.yaw,
+          this.cameraLookBuffer.pitch,
+        );
+      }
       this.animalAI.update(
         simDt,
         this.player,
