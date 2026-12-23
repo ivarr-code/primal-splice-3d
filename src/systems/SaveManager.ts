@@ -1,6 +1,7 @@
-import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
+import { ANIMAL_BY_ID, BODY_ZONES, type AnimalId, type BodyZone } from '../data/animals';
 import { PLAYABLE_RADIUS } from '../data/biomes';
 import type { CutsceneMode, EventBus, GameSettings, GraphicsMode } from '../core/EventBus';
+import type { SavedZoneMap } from './MutationSystem';
 
 export const SAVE_STORAGE_KEY = 'primal_splice_save_v1';
 const PLAYER_NAME_KEY = 'primal_splice_player_name_v1';
@@ -36,6 +37,7 @@ export interface SaveSnapshot {
   xp: number;
   activeDNAIds: AnimalId[];
   apexDNAIds?: AnimalId[];
+  zoneMutations?: SavedZoneMap;
   survivalTime: number;
   killsCount: number;
   apexKills: number;
@@ -250,6 +252,32 @@ export class SaveManager {
       }
     }
 
+    let zoneMutations: SavedZoneMap | undefined;
+    if (obj.zoneMutations && typeof obj.zoneMutations === 'object') {
+      const rawZones = obj.zoneMutations as Record<string, unknown>;
+      const cleaned: SavedZoneMap = {};
+      let hasAny = false;
+      for (const zone of BODY_ZONES) {
+        const entry = rawZones[zone as BodyZone];
+        if (!entry || typeof entry !== 'object') continue;
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.id !== 'string' || !(rec.id in ANIMAL_BY_ID)) continue;
+        const lvRaw = typeof rec.level === 'number' && Number.isFinite(rec.level) ? Math.floor(rec.level) : 1;
+        const level = Math.max(1, Math.min(3, lvRaw)) as 1 | 2 | 3;
+        const order = typeof rec.order === 'number' && Number.isFinite(rec.order) ? Math.max(1, Math.floor(rec.order)) : 1;
+        cleaned[zone] = {
+          id: rec.id as AnimalId,
+          level,
+          isApex: Boolean(rec.isApex),
+          order,
+        };
+        hasAny = true;
+      }
+      if (hasAny) {
+        zoneMutations = cleaned;
+      }
+    }
+
     const rawTime = num(obj.timeOfDay);
     const timeOfDay =
       rawTime !== null ? ((rawTime % 1) + 1) % 1 : undefined;
@@ -268,6 +296,7 @@ export class SaveManager {
       xp: Math.max(0, Math.round(xp)),
       activeDNAIds: uniqueIds,
       apexDNAIds: apexIds,
+      zoneMutations,
       survivalTime: Math.max(0, survivalTime),
       killsCount: Math.max(0, Math.floor(killsCount)),
       apexKills: Math.max(0, Math.floor(apexKills)),

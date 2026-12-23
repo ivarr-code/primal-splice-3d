@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BeastPosture } from '../data/animals';
+import type { BeastPosture, BodyZone } from '../data/animals';
 import { getBiomeAt, isInSnowBiome, type BiomeConfig } from '../data/biomes';
 import type { AssetFactory, PlayerRigParts, SocketName } from '../core/AssetFactory';
 import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
@@ -26,7 +26,7 @@ const PLAYER_REGEN_RATE = 5.5;
 const PLAYER_ATTACK_COOLDOWN = 0.36;
 const PLAYER_ATTACK_ANIM_DURATION = 0.24;
 
-export type CutscenePoseMode = 'none' | 'agony' | 'roar';
+export type CutscenePoseMode = 'none' | 'showcase' | 'agony' | 'roar';
 
 interface PosturePoseConfig {
   bodyDropY: number;
@@ -157,6 +157,7 @@ export class Player {
 
   // Cutscene pose & elastic socket pop-in
   private cutscenePose: CutscenePoseMode = 'none';
+  private cutsceneTargetZone: BodyZone = 'arms';
   private cutsceneIntensity = 0;
   private cutsceneClock = 0;
   private socketPopTimer = 0;
@@ -282,17 +283,20 @@ export class Player {
     this.socketPopTimer = 0.42;
   }
 
-  /** Controls procedural agony tremor & fierce roar pose during Mutation Cutscene. */
-  setCutscenePose(pose: CutscenePoseMode, intensity = 1): void {
+  /** Controls procedural showcase, zone-specific agony tremor & fierce roar pose during Mutation UI/Cutscene. */
+  setCutscenePose(pose: CutscenePoseMode, intensity = 1, targetZone?: BodyZone): void {
     this.cutscenePose = pose;
     this.cutsceneIntensity = intensity;
+    if (targetZone) {
+      this.cutsceneTargetZone = targetZone;
+    }
     if (pose === 'none') {
       this.cutsceneClock = 0;
     }
   }
 
-  /** Animates only the player skeleton & sockets while world simulation is frozen during cutscene. */
-  updateCutsceneAnimation(dt: number): void {
+  /** Animates only the player skeleton & sockets while world simulation is frozen during Selector/Cutscene. */
+  updateCutsceneAnimation(dt: number, skipFlashOverride = false): void {
     this.cutsceneClock += dt;
     this.evolutionGlowTimer = Math.max(0, this.evolutionGlowTimer - dt);
     this.updatePostureBlend(dt, 9.5);
@@ -305,7 +309,9 @@ export class Player {
     this.mesh.rotation.y = this._facingYaw;
 
     this.updateProceduralAnimation(dt);
-    this.updateHitFlashVisual();
+    if (!skipFlashOverride) {
+      this.updateHitFlashVisual();
+    }
   }
 
   grantInvulnerability(duration: number): void {
@@ -853,25 +859,90 @@ export class Player {
     this.idleCycle += dt * 2.4;
     const p = this.poseCur;
 
-    // Special Mutation Cutscene Agony & Roar pose overrides
+    // Full-body inspection stance for the 5-Body-Zone Selector (upright, arms slightly open so all 5 zones read clearly!)
+    if (this.cutscenePose === 'showcase') {
+      const breath = Math.sin(this.idleCycle) * 0.025;
+      this.rig.bodyPivot.position.set(0, 0, 0);
+      this.rig.bodyPivot.rotation.set(0, 0, 0);
+      this.rig.torsoGroup.position.y = 0.88 + breath * 0.4;
+      this.rig.torsoGroup.scale.set(p.torsoScaleX * (1 + breath * 0.25), 1 + breath, 1);
+      this.rig.torsoGroup.rotation.set(0.06, 0, 0);
+      this.rig.headGroup.rotation.set(-0.04, Math.sin(this.idleCycle * 0.6) * 0.06, 0);
+      this.rig.leftArmPivot.rotation.set(-0.08, 0, 0.24 + breath * 0.4);
+      this.rig.rightArmPivot.rotation.set(-0.08, 0, -0.24 - breath * 0.4);
+      this.rig.leftArmPivot.scale.set(1, Math.min(1.12, p.armScaleY), 1);
+      this.rig.rightArmPivot.scale.set(1, Math.min(1.12, p.armScaleY), 1);
+      this.rig.leftLegPivot.rotation.set(0, 0, 0.06);
+      this.rig.rightLegPivot.rotation.set(0, 0, -0.06);
+      this.syncChimeraAppendages(dt, 0.22, true);
+      return;
+    }
+
+    // Special Mutation Cutscene Agony & Roar pose overrides (tailored to target BodyZone!)
     if (this.cutscenePose === 'agony') {
       const k = this.cutsceneIntensity;
-      const tremor = Math.sin(this.cutsceneClock * 58) * 0.045 * k;
-      const tremorZ = Math.cos(this.cutsceneClock * 47) * 0.04 * k;
+      const tremor = Math.sin(this.cutsceneClock * 62) * 0.045 * k;
+      const tremorZ = Math.cos(this.cutsceneClock * 51) * 0.04 * k;
+      const z = this.cutsceneTargetZone;
 
-      this.rig.bodyPivot.position.set(tremor, -0.14 * k + p.bodyDropY * 0.5, tremorZ);
-      this.rig.bodyPivot.rotation.set(0, 0, Math.sin(this.cutsceneClock * 36) * 0.09 * k);
+      this.rig.bodyPivot.position.set(
+        tremor,
+        (z === 'legs' ? -0.18 : -0.1) * k,
+        tremorZ,
+      );
+      this.rig.bodyPivot.rotation.set(0, 0, Math.sin(this.cutsceneClock * 38) * 0.085 * k);
       this.rig.torsoGroup.position.y = 0.86;
-      this.rig.torsoGroup.scale.set(p.torsoScaleX, 1 - 0.04 * k, 1);
-      // Hunch painfully inward clutching chest & head
-      this.rig.torsoGroup.rotation.set(0.75 * k, Math.sin(this.cutsceneClock * 24) * 0.14 * k, 0);
-      this.rig.headGroup.rotation.set(0.35 * k, Math.sin(this.cutsceneClock * 32) * 0.2 * k, 0);
-      this.rig.leftArmPivot.rotation.set(-1.35 * k, 0, -0.58 * k);
-      this.rig.rightArmPivot.rotation.set(-1.35 * k, 0, 0.58 * k);
+      this.rig.torsoGroup.scale.set(p.torsoScaleX, 1 - 0.03 * k, 1);
+
+      if (z === 'arms') {
+        // Hold trembling arms forward-outward so swelling & emerging claws are prominently framed!
+        this.rig.torsoGroup.rotation.set(0.32 * k, Math.sin(this.cutsceneClock * 26) * 0.1 * k, 0);
+        this.rig.headGroup.rotation.set(0.28 * k, Math.sin(this.cutsceneClock * 34) * 0.16 * k, 0);
+        this.rig.leftArmPivot.rotation.set(-0.88 * k + Math.sin(this.cutsceneClock * 48) * 0.14 * k, 0, 0.42 * k);
+        this.rig.rightArmPivot.rotation.set(-0.88 * k - Math.sin(this.cutsceneClock * 48) * 0.14 * k, 0, -0.42 * k);
+        this.rig.leftLegPivot.rotation.set(0.18 * k, 0, 0.1);
+        this.rig.rightLegPivot.rotation.set(-0.14 * k, 0, -0.1);
+      } else if (z === 'torso') {
+        // Arch chest sharply forward-upward enduring chest skin tearing & plate eruption!
+        this.rig.torsoGroup.rotation.set(-0.28 * k, Math.sin(this.cutsceneClock * 22) * 0.09 * k, 0);
+        this.rig.headGroup.rotation.set(-0.42 * k, Math.sin(this.cutsceneClock * 34) * 0.16 * k, 0);
+        this.rig.leftArmPivot.rotation.set(0.32 * k, 0, 0.68 * k);
+        this.rig.rightArmPivot.rotation.set(0.32 * k, 0, -0.68 * k);
+        this.rig.leftLegPivot.rotation.set(0.14 * k, 0, 0.14);
+        this.rig.rightLegPivot.rotation.set(-0.12 * k, 0, -0.14);
+      } else if (z === 'back_tail') {
+        // Hunch sharply forward so back / shoulder blades / tail base erupt clearly to 3/4 rear camera!
+        this.rig.torsoGroup.rotation.set(0.92 * k, Math.sin(this.cutsceneClock * 26) * 0.12 * k, 0);
+        this.rig.headGroup.rotation.set(0.3 * k, Math.sin(this.cutsceneClock * 32) * 0.15 * k, 0);
+        this.rig.leftArmPivot.rotation.set(-1.15 * k, 0, 0.35 * k);
+        this.rig.rightArmPivot.rotation.set(-1.15 * k, 0, -0.35 * k);
+        this.rig.leftLegPivot.rotation.set(0.24 * k, 0, 0.14);
+        this.rig.rightLegPivot.rotation.set(-0.18 * k, 0, -0.14);
+      } else if (z === 'legs') {
+        // Trembling knees buckled low, bracing fists down as legs reshape!
+        this.rig.torsoGroup.rotation.set(0.45 * k, Math.sin(this.cutsceneClock * 24) * 0.09 * k, 0);
+        this.rig.headGroup.rotation.set(0.3 * k, 0, 0);
+        this.rig.leftArmPivot.rotation.set(-0.65 * k, 0, 0.45 * k);
+        this.rig.rightArmPivot.rotation.set(-0.65 * k, 0, -0.45 * k);
+        const legShake = Math.sin(this.cutsceneClock * 52) * 0.14 * k;
+        this.rig.leftLegPivot.rotation.set(0.42 * k + legShake, 0, 0.18);
+        this.rig.rightLegPivot.rotation.set(0.38 * k - legShake, 0, -0.18);
+      } else {
+        // head: hunch slightly & wrench head wildly as horns/snout pierce out!
+        this.rig.torsoGroup.rotation.set(0.45 * k, Math.sin(this.cutsceneClock * 26) * 0.12 * k, 0);
+        this.rig.headGroup.rotation.set(
+          -0.25 * k + Math.sin(this.cutsceneClock * 42) * 0.16 * k,
+          Math.sin(this.cutsceneClock * 34) * 0.28 * k,
+          Math.cos(this.cutsceneClock * 30) * 0.14 * k,
+        );
+        this.rig.leftArmPivot.rotation.set(-1.35 * k, 0, 0.45 * k);
+        this.rig.rightArmPivot.rotation.set(-1.35 * k, 0, -0.45 * k);
+        this.rig.leftLegPivot.rotation.set(0.22 * k, 0, 0.12);
+        this.rig.rightLegPivot.rotation.set(-0.18 * k, 0, -0.12);
+      }
+
       this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
       this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
-      this.rig.leftLegPivot.rotation.set(0.28 * k, 0, 0.12);
-      this.rig.rightLegPivot.rotation.set(-0.22 * k, 0, -0.12);
       this.syncChimeraAppendages(dt, 0.35, true);
       return;
     }

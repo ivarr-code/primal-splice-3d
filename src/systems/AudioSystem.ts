@@ -68,7 +68,13 @@ export class AudioSystem {
       this.events.on('mutation:duplicate', () => this.playDuplicateHeal()),
       this.events.on('mutation:purgeRequired', () => this.playPurgeWhoosh()),
       this.events.on('mutation:agonySfx', ({ fast }) => this.playMutationAgony(fast)),
-      this.events.on('mutation:roarSfx', ({ tier, isApex }) => this.playMutationRoar(tier, isApex)),
+      this.events.on('mutation:crackSfx', ({ intensity }) => this.playMutationCrackBurst(intensity)),
+      this.events.on('mutation:roarSfx', ({ animalId, tier, isApex }) => {
+        this.playMutationRoar(tier, isApex);
+        if (!this.muted) {
+          this.animalVoices.playMutationSpeciesRoar(animalId, isApex);
+        }
+      }),
       this.events.on('skill:used', ({ animal }) => this.playSkillSfx(animal.id)),
       this.events.on('player:died', () => this.playDefeatTone()),
       this.events.on('time:phaseChanged', ({ isNight }) => {
@@ -473,14 +479,27 @@ export class AudioSystem {
 
   private playMutationAgony(fast: boolean): void {
     if (!this.canPlay()) return;
-    this.playTone('sine', 96, 38, 0.2, 0.42, 0);
-    this.playTone('sine', 84, 34, 0.18, 0.36, 0.22);
-    if (!fast) {
-      this.playTone('sine', 102, 36, 0.2, 0.44, 0.56);
-      this.playTone('sine', 88, 32, 0.2, 0.38, 0.76);
+    // Accelerating heavy heartbeat + deep strained biological muscle tension
+    const beats = fast ? [0, 0.22, 0.42] : [0, 0.34, 0.62, 0.86, 1.04];
+    for (let i = 0; i < beats.length; i++) {
+      const t = beats[i];
+      this.playTone('sine', 96 + i * 4, 34, 0.19, 0.42, t);
+      this.playTone('sine', 78 + i * 3, 30, 0.15, 0.3, t + 0.09);
     }
-    this.playTone('sawtooth', 148, 86, fast ? 0.34 : 0.78, 0.15, 0.05);
-    this.playNoiseBurst(fast ? 0.28 : 0.62, 680, 190, 0.18, 'bandpass');
+    this.playTone('sawtooth', 142, 74, fast ? 0.45 : 1.02, 0.16, 0.04);
+    this.playNoiseBurst(fast ? 0.36 : 0.85, 640, 175, 0.2, 'bandpass');
+  }
+
+  /** Synthesizes sharp bone-crack crunch + wet tissue-tear burst during progressive Phase B eruption. */
+  private playMutationCrackBurst(intensity: number): void {
+    if (!this.canPlay()) return;
+    const k = Math.max(0.4, Math.min(1.2, intensity));
+    // Sharp dry bone snap
+    this.playNoiseBurst(0.055, 2900, 920, 0.32 * k, 'bandpass');
+    this.playTone('triangle', 520, 120, 0.06, 0.26 * k, 0);
+    // Wet flesh/tissue tear right after snap
+    this.playNoiseBurst(0.14, 1450, 340, 0.24 * k, 'bandpass');
+    this.playTone('sine', 125, 42, 0.14, 0.3 * k, 0.02);
   }
 
   private playMutationRoar(tier: 1 | 2 | 3, isApex: boolean): void {

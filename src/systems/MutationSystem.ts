@@ -1,14 +1,26 @@
 import {
   ANIMAL_BY_ID,
+  BODY_ZONE_LABELS,
+  BODY_ZONES,
+  computeZoneMutationEffect,
+  getDefaultBodyZoneForSpecies,
   hexToCss,
+  isOptimalZoneForSpecies,
   SYNERGIES,
   TIER_COLORS,
   type AnimalData,
   type AnimalId,
   type BeastPosture,
+  type BodyZone,
   type SynergyDef,
 } from '../data/animals';
-import type { ComputedPlayerStats, EventBus } from '../core/EventBus';
+import type {
+  BodyZoneMap,
+  ComputedPlayerStats,
+  EventBus,
+  ZoneMutationPreview,
+  ZoneMutationSlot,
+} from '../core/EventBus';
 import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
 import type { CameraRig } from './CameraRig';
@@ -22,8 +34,15 @@ const BASE_MAX_HP = 100;
 const BASE_ATTACK = 20;
 const BASE_SPEED = 10.5;
 const BASE_CRIT = 0.05;
-const APEX_STAT_MULT = 1.2;
-const APEX_POWER_BONUS = 350;
+
+export interface SavedZoneEntry {
+  id: AnimalId;
+  level: 1 | 2 | 3;
+  isApex: boolean;
+  order: number;
+}
+
+export type SavedZoneMap = Partial<Record<BodyZone, SavedZoneEntry>>;
 
 export interface MutationEvaluation {
   stats: ComputedPlayerStats;
@@ -34,19 +53,48 @@ export interface MutationEvaluation {
   skillSlots: AnimalData[];
 }
 
+function createEmptyZoneMap(): BodyZoneMap {
+  return {
+    head: null,
+    arms: null,
+    legs: null,
+    torso: null,
+    back_tail: null,
+  };
+}
+
+function cloneZoneMap(map: BodyZoneMap): BodyZoneMap {
+  return {
+    head: map.head ? { ...map.head } : null,
+    arms: map.arms ? { ...map.arms } : null,
+    legs: map.legs ? { ...map.legs } : null,
+    torso: map.torso ? { ...map.torso } : null,
+    back_tail: map.back_tail ? { ...map.back_tail } : null,
+  };
+}
+
+function zoneMapToSlots(map: BodyZoneMap): ZoneMutationSlot[] {
+  const list: ZoneMutationSlot[] = [];
+  for (const zone of BODY_ZONES) {
+    const slot = map[zone];
+    if (slot) list.push(slot);
+  }
+  return list;
+}
+
 /**
- * Owns the player's 5-slot Chimera DNA inventory, duplicate conversion rule,
- * Purge & Splice workflow at 5/5 capacity, dynamic stat/synergy/Power Score evaluation,
- * and 3D rig + camera scale synchronization.
+ * Owns the player's interactive 5-Body-Zone Chimera mutation map (`head`, `arms`, `legs`, `torso`, `back_tail`),
+ * anatomical Optimal vs Adaptive affinity evaluation, Lv.1–Lv.3 Purity upgrades, Purge & Splice replacement,
+ * dynamic stat/synergy/Power Score calculation, and progressive 3D morph synchronization.
  */
 export class MutationSystem {
-  private readonly rigBuilder = new ChimeraRigBuilder();
-  private readonly activeDNA: AnimalData[] = [];
-  private readonly apexIds = new Set<AnimalId>();
+  readonly rigBuilder = new ChimeraRigBuilder();
+  private zoneMap: BodyZoneMap = createEmptyZoneMap();
   private readonly unsubscribers: Array<() => void> = [];
 
   private pendingIncoming: AnimalData | null = null;
   private pendingIncomingIsApex = false;
+  private nextOrder = 1;
   private worldTier = 1;
   private dailyScoreMultiplier = 1.0;
   private mutagenPowerBonus = 0;
@@ -58,7 +106,7 @@ export class MutationSystem {
     private readonly entities: EntityManager,
     private readonly events: EventBus,
   ) {
-    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
+    this.currentEval = this.evaluateZoneMap(this.zoneMap);
     this.applyEvaluation(false);
 
     this.unsubscribers.push(
@@ -69,12 +117,40 @@ export class MutationSystem {
     );
   }
 
+  /** Ordered list of active DNA species across the 5 body zones (compatible with Leaderboard & Codex). */
   getActiveDNA(): readonly AnimalData[] {
-    return this.activeDNA;
+    return zoneMapToSlots(this.zoneMap)
+      .sort((a, b) => a.order - b.order)
+      .map((s) => s.animal);
+  }
+
+  getZoneMap(): BodyZoneMap {
+    return cloneZoneMap(this.zoneMap);
+  }
+
+  getSavedZoneMap(): SavedZoneMap {
+    const out: SavedZoneMap = {};
+    for (const zone of BODY_ZONES) {
+      const slot = this.zoneMap[zone];
+      if (slot) {
+        out[zone] = {
+          id: slot.animal.id,
+          level: slot.level,
+          isApex: slot.isApex,
+          order: slot.order,
+        };
+      }
+    }
+    return out;
   }
 
   getApexDNAIds(): AnimalId[] {
-    return Array.from(this.apexIds);
+    const ids = new Set<AnimalId>();
+    for (const zone of BODY_ZONES) {
+      const slot = this.zoneMap[zone];
+      if (slot && slot.isApex) ids.add(slot.animal.id);
+    }
+    return Array.from(ids);
   }
 
   getSkillSlots(): readonly AnimalData[] {
@@ -95,54 +171,37 @@ export class MutationSystem {
     this.rebuildAndBroadcast(false, null);
   }
 
-  /** Applies the +30% Daily Challenge score multiplier (1.3 when Daily run active, else 1.0). */
   setDailyScoreMultiplier(mult: number): void {
     this.dailyScoreMultiplier = Math.max(1.0, mult);
-    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
-    this.events.emit('mutation:changed', {
-      activeDNA: [...this.activeDNA],
-      stats: this.currentEval.stats,
-      activeSynergies: this.currentEval.synergies,
-      powerScore: this.currentEval.powerScore,
-      visualScale: this.currentEval.visualScale,
-      cameraScale: this.currentEval.cameraScale,
-      skillSlots: this.currentEval.skillSlots,
-    });
+    this.currentEval = this.evaluateZoneMap(this.zoneMap);
+    this.emitMutationChanged();
   }
 
   addMutagenPowerBonus(delta: number): void {
     if (delta <= 0) return;
     this.mutagenPowerBonus += Math.round(delta);
-    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
-    this.events.emit('mutation:changed', {
-      activeDNA: [...this.activeDNA],
-      stats: this.currentEval.stats,
-      activeSynergies: this.currentEval.synergies,
-      powerScore: this.currentEval.powerScore,
-      visualScale: this.currentEval.visualScale,
-      cameraScale: this.currentEval.cameraScale,
-      skillSlots: this.currentEval.skillSlots,
-    });
+    this.currentEval = this.evaluateZoneMap(this.zoneMap);
+    this.emitMutationChanged();
   }
 
-  /** Ascends to the next Endless Loop World Tier, preserving 1 Heirloom DNA locked as Apex! */
   enterNextWorldTier(heirloomId: AnimalId | null, nextWorldTier: number): void {
-    if (this.pendingIncoming) {
-      this.pendingIncoming = null;
-      this.pendingIncomingIsApex = false;
-      this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
-      this.events.emit('mutation:modalClosed', {});
-    }
+    this.cancelPendingSilently();
 
-    // Bank previous base power bonus slightly so accumulated progression feels rewarding
     const heirloom = heirloomId ? ANIMAL_BY_ID[heirloomId] : null;
     this.worldTier = Math.max(1, Math.floor(nextWorldTier));
-    this.activeDNA.length = 0;
-    this.apexIds.clear();
+    this.zoneMap = createEmptyZoneMap();
+    this.nextOrder = 1;
 
     if (heirloom && !heirloom.isBoss) {
-      this.activeDNA.push(heirloom);
-      this.apexIds.add(heirloom.id);
+      const targetZone = getDefaultBodyZoneForSpecies(heirloom.id);
+      this.zoneMap[targetZone] = {
+        zone: targetZone,
+        animal: heirloom,
+        level: 1,
+        isApex: true,
+        isOptimal: true,
+        order: this.nextOrder++,
+      };
     }
 
     this.rebuildAndBroadcast(true, heirloom ?? null);
@@ -156,12 +215,10 @@ export class MutationSystem {
     return this.pendingIncoming !== null;
   }
 
-  /** Evaluates stats, active synergies, Power Score, Apex boosts, and top-3 skills for any DNA list. */
-  evaluateDnaList(
-    dnaList: readonly AnimalData[],
-    apexSet: ReadonlySet<AnimalId> = this.apexIds,
-  ): MutationEvaluation {
-    const idSet = new Set<AnimalId>(dnaList.map((d) => d.id));
+  /** Evaluates stats, synergies, posture, Power Score, and top-3 skills for any 5-zone anatomical map. */
+  evaluateZoneMap(map: BodyZoneMap): MutationEvaluation {
+    const slots = zoneMapToSlots(map);
+    const idSet = new Set<AnimalId>(slots.map((s) => s.animal.id));
 
     let maxHpFlat = 0;
     let attackPct = 0;
@@ -182,22 +239,21 @@ export class MutationSystem {
     let bonusDamageVsSlowed = 0;
     let powerScore = 0;
 
-    for (let i = 0; i < dnaList.length; i++) {
-      const animal = dnaList[i];
-      const isApex = apexSet.has(animal.id);
-      const mult = isApex ? APEX_STAT_MULT : 1.0;
-      const b = animal.statBonuses;
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const eff = computeZoneMutationEffect(slot.animal, slot.zone, slot.level, slot.isApex);
+      const b = eff.bonuses;
 
-      maxHpFlat += (b.maxHpFlat ?? 0) * mult;
-      attackPct += (b.attackPct ?? 0) * mult;
-      speedPct += (b.speedPct ?? 0) * mult;
-      armorPct += (b.armorPct ?? 0) * mult;
-      critChance += (b.critChance ?? 0) * mult;
-      waterSpeedBonus += (b.waterSpeedPct ?? 0) * mult;
-      nightDamagePct += (b.nightDamagePct ?? 0) * mult;
-      if (animal.amphibious) isAmphibious = true;
-      if (animal.coldResist) coldResist = true;
-      powerScore += animal.powerValue + (isApex ? APEX_POWER_BONUS : 0);
+      maxHpFlat += b.maxHpFlat ?? 0;
+      attackPct += b.attackPct ?? 0;
+      speedPct += b.speedPct ?? 0;
+      armorPct += b.armorPct ?? 0;
+      critChance += b.critChance ?? 0;
+      waterSpeedBonus += b.waterSpeedPct ?? 0;
+      nightDamagePct += b.nightDamagePct ?? 0;
+      if (slot.animal.amphibious) isAmphibious = true;
+      if (slot.animal.coldResist) coldResist = true;
+      powerScore += eff.powerValue;
     }
 
     const activeSynergies: SynergyDef[] = [];
@@ -205,7 +261,7 @@ export class MutationSystem {
 
     for (let i = 0; i < SYNERGIES.length; i++) {
       const syn = SYNERGIES[i];
-      if (!syn.check(idSet, dnaList.length)) continue;
+      if (!syn.check(idSet, slots.length)) continue;
 
       activeSynergies.push(syn);
       powerScore += syn.powerBonus;
@@ -263,19 +319,18 @@ export class MutationSystem {
       }
     }
 
-    // Determine dominant posture: 0 DNA -> humanoid; else highest Tier, tie-broken by most recently absorbed
+    // Dominant posture: Legs mutation strongly drives stance if present, else highest Tier / latest
     let posture: BeastPosture = 'humanoid';
-    if (dnaList.length > 0) {
-      let bestTier = 0;
-      let bestPosture: BeastPosture = 'humanoid';
-      for (let i = 0; i < dnaList.length; i++) {
-        const d = dnaList[i];
-        if (d.tier >= bestTier) {
-          bestTier = d.tier;
-          bestPosture = d.posture;
+    if (slots.length > 0) {
+      let bestScore = -1;
+      for (const s of slots) {
+        const legWeight = s.zone === 'legs' ? 1.5 : 0;
+        const sc = s.animal.tier * 10 + legWeight + s.order * 0.01;
+        if (sc > bestScore) {
+          bestScore = sc;
+          posture = s.animal.posture;
         }
       }
-      posture = bestPosture;
     }
 
     const maxHp = Math.round((BASE_MAX_HP + maxHpFlat) * allStatsMult);
@@ -284,25 +339,37 @@ export class MutationSystem {
     const armor = Math.min(0.8, armorPct + (allStatsMult > 1 ? 0.15 : 0));
     const finalCrit = Math.min(0.88, critChance + (allStatsMult > 1 ? 0.15 : 0));
 
-    powerScore += dnaList.length * 30;
+    powerScore += slots.length * 30;
     const totalPowerScore = Math.round(
       (powerScore + this.mutagenPowerBonus) *
         getWorldTierScoreMultiplier(this.worldTier) *
         this.dailyScoreMultiplier,
     );
 
-    // Pick up to 3 active skills: highest tier first, then Apex, then most recently acquired
-    const indexed = dnaList.map((animal, idx) => ({ animal, idx, isApex: apexSet.has(animal.id) }));
-    indexed.sort((a, b) => {
-      if (b.animal.tier !== a.animal.tier) return b.animal.tier - a.animal.tier;
-      if (b.isApex !== a.isApex) return b.isApex ? 1 : -1;
-      return b.idx - a.idx;
-    });
-    const skillSlots = indexed.slice(0, 3).map((entry) => entry.animal);
+    // Prioritize Optimal-zone skills first, then highest Tier, Purity Level, Apex, and newest
+    const uniqueSkills = new Map<AnimalId, { slot: ZoneMutationSlot; priority: number }>();
+    for (const slot of slots) {
+      const prio =
+        (slot.isOptimal ? 1000 : 0) +
+        slot.animal.tier * 100 +
+        slot.level * 25 +
+        (slot.isApex ? 40 : 0) +
+        slot.order * 0.1;
+      const prev = uniqueSkills.get(slot.animal.id);
+      if (!prev || prio > prev.priority) {
+        uniqueSkills.set(slot.animal.id, { slot, priority: prio });
+      }
+    }
+    const skillSlots = Array.from(uniqueSkills.values())
+      .sort((a, b) => b.priority - a.priority)
+      .slice(0, 3)
+      .map((entry) => entry.slot.animal);
 
-    const count = dnaList.length;
-    const visualScale = 1.0 + count * 0.07; // 1.0 -> 1.35 at 5 DNA
-    const cameraScale = 1.0 + count * 0.095; // 8.0 -> ~11.8 units at 5 DNA
+    const count = slots.length;
+    const avgPurity =
+      count > 0 ? slots.reduce((sum, s) => sum + (s.level - 1), 0) / count : 0;
+    const visualScale = 1.0 + count * 0.068 + avgPurity * 0.03;
+    const cameraScale = 1.0 + count * 0.092 + avgPurity * 0.03;
 
     return {
       stats: {
@@ -333,98 +400,223 @@ export class MutationSystem {
     };
   }
 
-  confirmPurgeAndSplice(replaceIndex: number): void {
+  /** Highlights the hovered/selected body zone live on the 3D character during Full-Body Selection. */
+  highlightBodyZone(zone: BodyZone | null, accentHex = 0x5eead4, pulse = 0.72): void {
+    this.rigBuilder.setZoneHighlight(this.player.getRig(), zone, accentHex, pulse);
+  }
+
+  /** Confirms splicing the pending DNA Orb into the player's chosen body zone -> launches progressive visceral cutscene! */
+  confirmZoneMutation(zone: BodyZone): void {
     if (!this.pendingIncoming) return;
-    if (replaceIndex < 0 || replaceIndex >= this.activeDNA.length) return;
 
     const incoming = this.pendingIncoming;
     const incomingIsApex = this.pendingIncomingIsApex;
-    const removed = this.activeDNA[replaceIndex];
+    const currentSlot = this.zoneMap[zone];
+
     this.pendingIncoming = null;
     this.pendingIncomingIsApex = false;
-
-    this.apexIds.delete(removed.id);
-    this.activeDNA[replaceIndex] = incoming;
-    if (incomingIsApex) {
-      this.apexIds.add(incoming.id);
-    }
-
-    const purgeBonus = Math.round(removed.xpReward * 0.75 + 30);
-    this.player.addXp(purgeBonus);
-
-    this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
+    this.rigBuilder.setZoneHighlight(this.player.getRig(), null);
     this.events.emit('mutation:modalClosed', {});
 
-    const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
-    const apexTag = incomingIsApex ? ' ⚡APEX' : '';
-    this.triggerCutsceneOrApply(incoming, incomingIsApex, true, nextEval.stats.posture, () => {
-      this.rebuildAndBroadcast(true, incoming);
-      this.events.emit('mutation:spliced', {
-        animal: incoming,
-        synergyCount: this.currentEval.synergies.length,
-        isPurge: true,
-      });
+    const isSameSpecies = currentSlot !== null && currentSlot.animal.id === incoming.id;
+    const canUpgradeLevel = isSameSpecies && currentSlot.level < 3;
+    const canUpgradeApex = isSameSpecies && incomingIsApex && !currentSlot.isApex;
+
+    // Maxed out same species (Lv.3 & already apex or non-apex) -> convert cleanly into huge Bio-Mass + HP heal
+    if (isSameSpecies && !canUpgradeLevel && !canUpgradeApex) {
+      const bonusXp = Math.max(45, Math.round(incoming.xpReward * (incomingIsApex ? 1.8 : 1.15)));
+      const healAmount = Math.round(this.player.maxHp * 0.25);
+      this.player.addXp(bonusXp);
+      this.player.heal(healAmount);
+      this.events.emit('mutation:duplicate', { animal: incoming });
       this.events.emit('hud:toast', {
-        message: `Purge ${removed.name} → Splice ${incoming.name}${apexTag} (+${purgeBonus} XP)`,
-        accentColor: incomingIsApex ? '#fbbf24' : hexToCss(TIER_COLORS[incoming.tier]),
+        message: `${BODY_ZONE_LABELS[zone]} ${incoming.name} sudah Lv.3 MAX! (+${bonusXp} XP & Pulih +${healAmount} HP)`,
+        accentColor: '#4ade80',
       });
+      return;
+    }
+
+    const previousMap = cloneZoneMap(this.zoneMap);
+    const nextLevel: 1 | 2 | 3 = isSameSpecies
+      ? (Math.min(3, currentSlot.level + (canUpgradeLevel ? 1 : 0)) as 1 | 2 | 3)
+      : 1;
+    const nextIsApex = isSameSpecies ? currentSlot.isApex || incomingIsApex : incomingIsApex;
+    const isOptimal = isOptimalZoneForSpecies(incoming.id, zone);
+    const isPurge = currentSlot !== null && !isSameSpecies;
+    const isUpgrade = isSameSpecies && (canUpgradeLevel || canUpgradeApex);
+
+    if (isPurge && currentSlot) {
+      const purgeBonus = Math.round(currentSlot.animal.xpReward * 0.75 + 30);
+      this.player.addXp(purgeBonus);
+    }
+
+    const nextSlot: ZoneMutationSlot = {
+      zone,
+      animal: incoming,
+      level: nextLevel,
+      isApex: nextIsApex,
+      isOptimal,
+      order: this.nextOrder++,
+    };
+
+    const nextMap = cloneZoneMap(this.zoneMap);
+    nextMap[zone] = nextSlot;
+    const nextEval = this.evaluateZoneMap(nextMap);
+
+    // Commit logical map after cutscene morph completes (or immediately if skipped)
+    this.zoneMap = nextMap;
+
+    const zoneLabel = BODY_ZONE_LABELS[zone];
+    const apexTag = nextIsApex ? ' ⚡APEX' : '';
+    const optTag = isOptimal ? ' ★OPTIMAL' : '';
+
+    this.events.emit('mutation:cutsceneRequested', {
+      zone,
+      animal: incoming,
+      level: nextLevel,
+      isApex: nextIsApex,
+      isOptimal,
+      isPurge,
+      isUpgrade,
+      targetPosture: nextEval.stats.posture,
+      onPrepareMorph: () => {
+        const morphHandles = this.rigBuilder.prepareZoneMorph(
+          this.player.getRig(),
+          previousMap,
+          nextMap,
+          zone,
+        );
+        this.player.setChimeraRig(morphHandles, nextEval.visualScale);
+      },
+      onMorphProgress: (progress: number) => {
+        this.rigBuilder.applyProgressiveMorph(this.player.getRig(), progress);
+      },
+      onTransformPeak: () => {
+        this.rigBuilder.resetMorphOverrides(this.player.getRig());
+        this.rebuildAndBroadcast(true, incoming);
+        this.events.emit('mutation:spliced', {
+          animal: incoming,
+          synergyCount: Math.max(
+            this.currentEval.synergies.length,
+            nextIsApex ? 1 : 0,
+          ),
+          isPurge,
+        });
+        const actionWord = isUpgrade
+          ? `UPGRADE Lv.${nextLevel}`
+          : isPurge && currentSlot
+            ? `Ganti ${currentSlot.animal.name} →`
+            : 'Mutasi';
+        this.events.emit('hud:toast', {
+          message: `${zoneLabel}: ${actionWord} ${incoming.name}${apexTag}${optTag} • PWR ${this.currentEval.powerScore}`,
+          accentColor: nextIsApex ? '#fbbf24' : hexToCss(TIER_COLORS[incoming.tier]),
+        });
+      },
     });
   }
 
-  /** Restores saved DNA IDs and optional Apex upgrades cleanly when resuming a persisted run. */
-  restoreFromIds(dnaIds: readonly AnimalId[], apexDNAIds: readonly AnimalId[] = []): void {
-    if (this.pendingIncoming) {
-      this.pendingIncoming = null;
-      this.pendingIncomingIsApex = false;
-      this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
-      this.events.emit('mutation:modalClosed', {});
-    }
+  /** Legacy index-based purge shim (maps to BODY_ZONES[index]). */
+  confirmPurgeAndSplice(replaceIndex: number): void {
+    const zone = BODY_ZONES[replaceIndex];
+    if (zone) this.confirmZoneMutation(zone);
+  }
 
-    this.activeDNA.length = 0;
-    this.apexIds.clear();
+  /** Cancels zone selection and dissolves the DNA Orb into Bio-Mass XP + 15% HP recovery. */
+  cancelPurge(): void {
+    if (!this.pendingIncoming) return;
+
+    const incoming = this.pendingIncoming;
+    const isApex = this.pendingIncomingIsApex;
+    this.pendingIncoming = null;
+    this.pendingIncomingIsApex = false;
+    this.rigBuilder.setZoneHighlight(this.player.getRig(), null);
+
+    const fallbackXp = Math.max(15, Math.round(incoming.xpReward * (isApex ? 1.2 : 0.6)));
+    const healAmount = Math.round(this.player.maxHp * (isApex ? 0.25 : 0.15));
+    this.player.addXp(fallbackXp);
+    this.player.heal(healAmount);
+
+    this.events.emit('mutation:modalClosed', {});
+    this.events.emit('mutation:duplicate', { animal: incoming });
+    this.events.emit('hud:toast', {
+      message: `DNA ${incoming.name} diurai menjadi Bio-Mass (+${fallbackXp} XP & Pulih +${healAmount} HP)`,
+      accentColor: '#5eead4',
+    });
+  }
+
+  /** Restores explicitly saved 5-zone mutations (Phase 17 format). */
+  restoreFromZones(savedZones: SavedZoneMap): void {
+    this.cancelPendingSilently();
+    this.zoneMap = createEmptyZoneMap();
+    let maxOrder = 0;
+
+    for (const zone of BODY_ZONES) {
+      const entry = savedZones[zone];
+      if (!entry) continue;
+      const data = ANIMAL_BY_ID[entry.id];
+      if (!data || data.isBoss) continue;
+      const lv = Math.max(1, Math.min(3, Math.floor(entry.level || 1))) as 1 | 2 | 3;
+      const ord = Math.max(1, Math.floor(entry.order || maxOrder + 1));
+      if (ord > maxOrder) maxOrder = ord;
+      this.zoneMap[zone] = {
+        zone,
+        animal: data,
+        level: lv,
+        isApex: Boolean(entry.isApex),
+        isOptimal: isOptimalZoneForSpecies(data.id, zone),
+        order: ord,
+      };
+    }
+    this.nextOrder = maxOrder + 1;
+    this.rebuildAndBroadcast(false, null);
+  }
+
+  /**
+   * Backwards-compatible migration from legacy `activeDNAIds[]` (Phase 1–16 saves & `?testDna=`):
+   * Automatically places each species in its preferred optimal zone (or first available zone).
+   */
+  restoreFromIds(dnaIds: readonly AnimalId[], apexDNAIds: readonly AnimalId[] = []): void {
+    this.cancelPendingSilently();
+    this.zoneMap = createEmptyZoneMap();
+    this.nextOrder = 1;
+    const apexSet = new Set(apexDNAIds);
+
     for (const id of dnaIds) {
       const data = ANIMAL_BY_ID[id];
-      if (data && !data.isBoss && !this.activeDNA.some((d) => d.id === id) && this.activeDNA.length < MAX_DNA_SLOTS) {
-        this.activeDNA.push(data);
+      if (!data || data.isBoss) continue;
+
+      // Pick first unoccupied optimal zone, else first unoccupied zone
+      let targetZone: BodyZone | null = null;
+      const pref = getDefaultBodyZoneForSpecies(id);
+      if (!this.zoneMap[pref]) {
+        targetZone = pref;
+      } else {
+        for (const z of BODY_ZONES) {
+          if (!this.zoneMap[z]) {
+            targetZone = z;
+            break;
+          }
+        }
       }
-    }
-    for (const apexId of apexDNAIds) {
-      if (this.activeDNA.some((d) => d.id === apexId)) {
-        this.apexIds.add(apexId);
-      }
+      if (!targetZone) break;
+
+      this.zoneMap[targetZone] = {
+        zone: targetZone,
+        animal: data,
+        level: 1,
+        isApex: apexSet.has(id),
+        isOptimal: isOptimalZoneForSpecies(id, targetZone),
+        order: this.nextOrder++,
+      };
     }
 
     this.rebuildAndBroadcast(false, null);
   }
 
-  cancelPurge(): void {
-    if (!this.pendingIncoming) return;
-
-    const incoming = this.pendingIncoming;
-    this.pendingIncoming = null;
-    this.pendingIncomingIsApex = false;
-
-    const fallbackXp = Math.max(10, Math.round(incoming.xpReward * 0.4));
-    this.player.addXp(fallbackXp);
-
-    this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
-    this.events.emit('mutation:modalClosed', {});
-    this.events.emit('hud:toast', {
-      message: `Mutasi ${incoming.name} ditolak (+${fallbackXp} XP Bio-Mass)`,
-      accentColor: '#94a3b8',
-    });
-  }
-
   resetMutations(): void {
-    if (this.pendingIncoming) {
-      this.pendingIncoming = null;
-      this.pendingIncomingIsApex = false;
-      this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
-      this.events.emit('mutation:modalClosed', {});
-    }
-
-    this.activeDNA.length = 0;
-    this.apexIds.clear();
+    this.cancelPendingSilently();
+    this.zoneMap = createEmptyZoneMap();
+    this.nextOrder = 1;
     this.worldTier = 1;
     this.mutagenPowerBonus = 0;
     this.rebuildAndBroadcast(false, null);
@@ -438,143 +630,99 @@ export class MutationSystem {
     this.rigBuilder.dispose();
   }
 
+  private cancelPendingSilently(): void {
+    if (!this.pendingIncoming) return;
+    this.pendingIncoming = null;
+    this.pendingIncomingIsApex = false;
+    this.rigBuilder.setZoneHighlight(this.player.getRig(), null);
+    this.events.emit('mutation:modalClosed', {});
+  }
+
+  /**
+   * Phase 17 Flow: Absorbing ANY DNA Orb freezes the world, swings camera to Front Full-Body Showcase,
+   * and lets the player choose ANY of the 5 body zones interactively!
+   */
   private handleDnaCollected(animal: AnimalData, isApex: boolean): void {
-    const alreadyOwned = this.activeDNA.some((d) => d.id === animal.id);
-
-    // Special Apex Upgrade Rule: if player already owns the normal version, upgrade in-place without Purge Modal!
-    if (alreadyOwned && isApex && !this.apexIds.has(animal.id)) {
-      this.apexIds.add(animal.id);
-      const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
-      this.triggerCutsceneOrApply(animal, true, false, nextEval.stats.posture, () => {
-        this.rebuildAndBroadcast(true, animal);
-        this.events.emit('mutation:spliced', {
-          animal,
-          synergyCount: Math.max(1, this.currentEval.synergies.length),
-          isPurge: false,
-        });
-        this.events.emit('hud:toast', {
-          message: `⚡ APEX UPGRADE: ${animal.name} (+20% Stat & +350 PWR)!`,
-          accentColor: '#fbbf24',
-        });
-      });
-      return;
-    }
-
-    // Rule 1: Duplicate species -> Bio-Mass bonus + HP heal
-    if (alreadyOwned) {
-      const bonusXp = isApex
-        ? Math.max(80, Math.round(animal.xpReward * 1.6))
-        : Math.max(10, Math.round(animal.xpReward * 0.85));
-      const healPct = isApex ? 0.3 : 0.15;
-      const healAmount = Math.round(this.player.maxHp * healPct);
-      this.player.addXp(bonusXp);
-      this.player.heal(healAmount);
-
-      this.entities.spawnImpactParticles(
-        {
-          x: this.player.position.x,
-          y: this.player.position.y + 1.1,
-          z: this.player.position.z,
-        },
-        isApex ? 0xfbbf24 : 0x4ade80,
-        16,
-        5.8,
-      );
-
-      this.events.emit('mutation:duplicate', { animal });
-      this.events.emit('hud:toast', {
-        message: `DNA Duplikat (${animal.name}): +${bonusXp} XP & Pulih +${healAmount} HP`,
-        accentColor: '#4ade80',
-      });
-      return;
-    }
-
-    // Rule 2: Room in 5-slot rig -> trigger painful mutation cutscene, applying new rig/posture at Phase 3 peak!
-    if (this.activeDNA.length < MAX_DNA_SLOTS) {
-      this.activeDNA.push(animal);
-      if (isApex) {
-        this.apexIds.add(animal.id);
-      }
-      const nextEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
-      const apexTag = isApex ? ' ⚡APEX' : '';
-      this.triggerCutsceneOrApply(animal, isApex, false, nextEval.stats.posture, () => {
-        this.rebuildAndBroadcast(true, animal);
-        const synCount = this.currentEval.synergies.length;
-        this.events.emit('mutation:spliced', {
-          animal,
-          synergyCount: isApex ? Math.max(1, synCount) : synCount,
-          isPurge: false,
-        });
-        const synSuffix =
-          synCount > 0 ? ` • ${synCount} Sinergi Aktif!` : ` • PWR ${this.currentEval.powerScore}`;
-        this.events.emit('hud:toast', {
-          message: `Mutasi Aktif: ${animal.name}${apexTag} (${this.activeDNA.length}/5)${synSuffix}`,
-          accentColor: isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]),
-        });
-      });
-      return;
-    }
-
-    // Rule 3: Full (5/5) -> slow-motion & open Purge/Splice Modal
     this.pendingIncoming = animal;
     this.pendingIncomingIsApex = isApex;
-    this.events.emit('engine:timeScaleChanged', { timeScale: 0.08 });
 
     const currentPowerScore = this.currentEval.powerScore;
-    this.events.emit('mutation:purgeRequired', {
+    const currentStats = this.currentEval.stats;
+
+    this.events.emit('mutation:selectZoneRequired', {
       incoming: animal,
       incomingIsApex: isApex,
-      activeDNA: [...this.activeDNA],
-      apexIds: new Set(this.apexIds),
+      zoneMap: cloneZoneMap(this.zoneMap),
       currentPowerScore,
-      previewReplace: (replaceIndex: number) => {
-        const candidate = [...this.activeDNA];
-        const removed = candidate[replaceIndex];
-        candidate[replaceIndex] = animal;
-        const candidateApex = new Set(this.apexIds);
-        candidateApex.delete(removed.id);
-        if (isApex) candidateApex.add(animal.id);
+      currentStats,
+      previewZone: (zone: BodyZone): ZoneMutationPreview => {
+        const currentSlot = this.zoneMap[zone];
+        const isSame = currentSlot !== null && currentSlot.animal.id === animal.id;
+        const canUpLv = isSame && currentSlot.level < 3;
+        const canUpApex = isSame && isApex && !currentSlot.isApex;
 
-        const evaluated = this.evaluateDnaList(candidate, candidateApex);
+        const mode: ZoneMutationPreview['mode'] = !currentSlot
+          ? 'new'
+          : isSame
+            ? canUpLv || canUpApex
+              ? 'upgrade'
+              : 'max_level'
+            : 'replace';
+
+        const nextLevel: 1 | 2 | 3 = isSame
+          ? (Math.min(3, currentSlot.level + (canUpLv ? 1 : 0)) as 1 | 2 | 3)
+          : 1;
+        const nextIsApex = isSame ? currentSlot.isApex || isApex : isApex;
+        const eff = computeZoneMutationEffect(animal, zone, nextLevel, nextIsApex);
+
+        const candidateMap = cloneZoneMap(this.zoneMap);
+        candidateMap[zone] = {
+          zone,
+          animal,
+          level: nextLevel,
+          isApex: nextIsApex,
+          isOptimal: eff.isOptimal,
+          order: this.nextOrder,
+        };
+        const evaluated = this.evaluateZoneMap(candidateMap);
+        const xpCompensation =
+          mode === 'replace' && currentSlot
+            ? Math.round(currentSlot.animal.xpReward * 0.75 + 30)
+            : mode === 'max_level'
+              ? Math.max(45, Math.round(animal.xpReward * (isApex ? 1.8 : 1.15)))
+              : 0;
+
         return {
+          zone,
+          mode,
+          currentSlot,
+          nextLevel,
+          nextIsApex,
+          isOptimal: eff.isOptimal,
+          grantsPrimarySkill: eff.grantsPrimarySkill,
+          zoneSummary: eff.summary,
+          adaptiveNote: eff.adaptiveNote,
           newPowerScore: evaluated.powerScore,
           powerDelta: evaluated.powerScore - currentPowerScore,
+          newStats: evaluated.stats,
           synergies: evaluated.synergies,
+          newPosture: evaluated.stats.posture,
+          xpCompensation,
         };
       },
     });
   }
 
   private rebuildAndBroadcast(spawnVfx: boolean, catalyst: AnimalData | null): void {
-    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
+    this.currentEval = this.evaluateZoneMap(this.zoneMap);
     this.applyEvaluation(spawnVfx, catalyst);
   }
 
-  private applyEvaluation(spawnVfx: boolean, catalyst: AnimalData | null = null): void {
+  private emitMutationChanged(): void {
     const { stats, synergies, powerScore, visualScale, cameraScale, skillSlots } = this.currentEval;
-
-    const animHandles = this.rigBuilder.rebuildRig(this.player.getRig(), this.activeDNA);
-    this.player.setChimeraRig(animHandles, visualScale);
-    this.player.setAttackStyle(this.resolveDominantAttackStyle());
-    this.player.applyComputedStats(stats);
-
-    this.cameraRig.scaleFactor = cameraScale;
-    this.events.emit('camera:scaleChanged', { scaleFactor: cameraScale });
-
-    const paddedSlots: Array<AnimalData | null> = [null, null, null, null, null];
-    for (let i = 0; i < MAX_DNA_SLOTS; i++) {
-      paddedSlots[i] = this.activeDNA[i] ?? null;
-    }
-
-    this.events.emit('player:dnaChanged', {
-      filledCount: this.activeDNA.length,
-      maxSlots: MAX_DNA_SLOTS,
-      slots: paddedSlots,
-      apexIds: new Set(this.apexIds),
-    });
-
     this.events.emit('mutation:changed', {
-      activeDNA: [...this.activeDNA],
+      activeDNA: [...this.getActiveDNA()],
+      zoneMap: cloneZoneMap(this.zoneMap),
       stats,
       activeSynergies: synergies,
       powerScore,
@@ -582,6 +730,33 @@ export class MutationSystem {
       cameraScale,
       skillSlots,
     });
+  }
+
+  private applyEvaluation(spawnVfx: boolean, catalyst: AnimalData | null = null): void {
+    const { stats, visualScale, cameraScale } = this.currentEval;
+
+    const animHandles = this.rigBuilder.rebuildRigFromZones(this.player.getRig(), this.zoneMap);
+    this.player.setChimeraRig(animHandles, visualScale);
+    this.player.setAttackStyle(this.resolveDominantAttackStyle());
+    this.player.applyComputedStats(stats);
+
+    this.cameraRig.scaleFactor = cameraScale;
+    this.events.emit('camera:scaleChanged', { scaleFactor: cameraScale });
+
+    const orderedZoneSlots: Array<AnimalData | null> = BODY_ZONES.map(
+      (z) => this.zoneMap[z]?.animal ?? null,
+    );
+    const filledCount = orderedZoneSlots.filter((x) => x !== null).length;
+
+    this.events.emit('player:dnaChanged', {
+      filledCount,
+      maxSlots: MAX_DNA_SLOTS,
+      slots: orderedZoneSlots,
+      apexIds: new Set(this.getApexDNAIds()),
+      zoneMap: cloneZoneMap(this.zoneMap),
+    });
+
+    this.emitMutationChanged();
 
     if (spawnVfx) {
       const burstColor = catalyst ? TIER_COLORS[catalyst.tier] : 0x5eead4;
@@ -599,24 +774,8 @@ export class MutationSystem {
     }
   }
 
-  private triggerCutsceneOrApply(
-    animal: AnimalData,
-    isApex: boolean,
-    isPurge: boolean,
-    targetPosture: BeastPosture,
-    onTransformPeak: () => void,
-  ): void {
-    this.events.emit('mutation:cutsceneRequested', {
-      animal,
-      isApex,
-      isPurge,
-      targetPosture,
-      onTransformPeak,
-    });
-  }
-
   private resolveDominantAttackStyle(): MutationAttackStyle {
-    const ids = new Set(this.activeDNA.map((d) => d.id));
+    const ids = new Set(this.getActiveDNA().map((d) => d.id));
     if (ids.has('bear') || ids.has('polar_bear') || ids.has('gorilla') || ids.has('tiger') || ids.has('lion')) return 'bear';
     if (ids.has('scorpion') || ids.has('cobra') || ids.has('komodo')) return 'venom';
     if (ids.has('wolf') || ids.has('snow_wolf') || ids.has('deer') || ids.has('boar') || ids.has('panther') || ids.has('crocodile')) {

@@ -1,5 +1,34 @@
-import type { AnimalData, BeastPosture, SynergyDef } from '../data/animals';
+import type { AnimalData, BeastPosture, BodyZone, SynergyDef } from '../data/animals';
 import type { BiomeConfig } from '../data/biomes';
+
+export interface ZoneMutationSlot {
+  readonly zone: BodyZone;
+  readonly animal: AnimalData;
+  readonly level: 1 | 2 | 3;
+  readonly isApex: boolean;
+  readonly isOptimal: boolean;
+  readonly order: number;
+}
+
+export type BodyZoneMap = Record<BodyZone, ZoneMutationSlot | null>;
+
+export interface ZoneMutationPreview {
+  readonly zone: BodyZone;
+  readonly mode: 'new' | 'upgrade' | 'replace' | 'max_level';
+  readonly currentSlot: ZoneMutationSlot | null;
+  readonly nextLevel: 1 | 2 | 3;
+  readonly nextIsApex: boolean;
+  readonly isOptimal: boolean;
+  readonly grantsPrimarySkill: boolean;
+  readonly zoneSummary: string;
+  readonly adaptiveNote: string;
+  readonly newPowerScore: number;
+  readonly powerDelta: number;
+  readonly newStats: ComputedPlayerStats;
+  readonly synergies: readonly SynergyDef[];
+  readonly newPosture: BeastPosture;
+  readonly xpCompensation: number;
+}
 
 export interface WorldPoint {
   x: number;
@@ -74,6 +103,7 @@ export interface GameEventMap {
     maxSlots: number;
     slots: readonly (AnimalData | null)[];
     apexIds: ReadonlySet<string>;
+    zoneMap?: BodyZoneMap;
   };
   'player:died': Record<string, never>;
   'player:respawned': Record<string, never>;
@@ -124,16 +154,26 @@ export interface GameEventMap {
     isPurge: boolean;
   };
   'mutation:cutsceneRequested': {
+    zone: BodyZone;
     animal: AnimalData;
+    level: 1 | 2 | 3;
     isApex: boolean;
+    isOptimal: boolean;
     isPurge: boolean;
+    isUpgrade: boolean;
     targetPosture: BeastPosture;
+    onPrepareMorph: () => void;
+    onMorphProgress: (progress: number) => void;
     onTransformPeak: () => void;
   };
   'mutation:agonySfx': {
     fast: boolean;
   };
+  'mutation:crackSfx': {
+    intensity: number;
+  };
   'mutation:roarSfx': {
+    animalId: AnimalData['id'];
     tier: 1 | 2 | 3;
     isApex: boolean;
   };
@@ -142,12 +182,21 @@ export interface GameEventMap {
   };
   'mutation:changed': {
     activeDNA: readonly AnimalData[];
+    zoneMap?: BodyZoneMap;
     stats: ComputedPlayerStats;
     activeSynergies: readonly SynergyDef[];
     powerScore: number;
     visualScale: number;
     cameraScale: number;
     skillSlots: readonly AnimalData[];
+  };
+  'mutation:selectZoneRequired': {
+    incoming: AnimalData;
+    incomingIsApex: boolean;
+    zoneMap: BodyZoneMap;
+    currentPowerScore: number;
+    currentStats: ComputedPlayerStats;
+    previewZone: (zone: BodyZone) => ZoneMutationPreview;
   };
   'mutation:purgeRequired': {
     incoming: AnimalData;

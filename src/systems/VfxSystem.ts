@@ -325,6 +325,84 @@ export class VfxSystem {
     if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
   }
 
+  /**
+   * Spawns pooled visceral deep crimson blood droplets (#8f0a0a–#c81414) + optional bio-genetic steam
+   * directly at an erupting body part during the painful transformation cutscene (ZERO new draw calls!).
+   */
+  spawnVisceralBloodBurst(
+    x: number,
+    y: number,
+    z: number,
+    count = 14,
+    bioAccentHex = 0x5eead4,
+  ): void {
+    const bloodPalette = [0x8f0a0a, 0xa81010, 0xc81414, 0x6f0808];
+    const effectiveCount = this.lowGraphics ? Math.max(6, Math.floor(count * 0.55)) : count;
+    for (let i = 0; i < effectiveCount; i++) {
+      const idx = this.dustCursor;
+      this.dustCursor = (this.dustCursor + 1) % DUST_POOL_SIZE;
+      const slot = this.dustPool[idx];
+
+      const isSteam = i >= effectiveCount - 3;
+      const angle = Math.random() * Math.PI * 2;
+      const horiz = (isSteam ? 0.6 : 1.4) + Math.random() * (isSteam ? 0.9 : 2.6);
+
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.24;
+      slot.y = y + (Math.random() - 0.5) * 0.22;
+      slot.z = z + (Math.random() - 0.5) * 0.24;
+      slot.vx = Math.cos(angle) * horiz;
+      slot.vy = isSteam ? 1.8 + Math.random() * 1.4 : 1.6 + Math.random() * 2.8;
+      slot.vz = Math.sin(angle) * horiz;
+      slot.age = 0;
+      slot.duration = isSteam ? 0.52 + Math.random() * 0.22 : 0.38 + Math.random() * 0.2;
+      slot.baseScale = isSteam ? 0.72 + Math.random() * 0.45 : 0.42 + Math.random() * 0.44;
+      slot.color.setHex(
+        isSteam ? bioAccentHex : bloodPalette[i % bloodPalette.length],
+      );
+      this.dustMesh.setColorAt(idx, slot.color);
+    }
+    if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** Updates only pooled particle bursts & ripple animations (used while world is frozen during cutscene). */
+  updateParticlesOnly(dt: number): void {
+    let dustDirty = false;
+    for (let i = 0; i < DUST_POOL_SIZE; i++) {
+      const p = this.dustPool[i];
+      if (!p.active) continue;
+
+      dustDirty = true;
+      p.age += dt;
+      const t = p.age / p.duration;
+      if (t >= 1) {
+        p.active = false;
+        this.dummy.position.set(0, -100, 0);
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.dustMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      p.vy -= 7.4 * dt;
+      p.vx *= Math.exp(-2.8 * dt);
+      p.vz *= Math.exp(-2.8 * dt);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+
+      const s = p.baseScale * (t < 0.16 ? 0.55 + (t / 0.16) * 0.65 : (1 - t) * 1.3);
+      this.dummy.position.set(p.x, p.y, p.z);
+      this.dummy.rotation.set(p.age * 4, p.age * 5, 0);
+      this.dummy.scale.setScalar(Math.max(0.01, s));
+      this.dummy.updateMatrix();
+      this.dustMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (dustDirty) {
+      this.dustMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   /** Spawns a mutation-themed melee slash arc matching the chimera's dominant offensive DNA. */
   spawnMutationSlash(
     origin: THREE.Vector3,

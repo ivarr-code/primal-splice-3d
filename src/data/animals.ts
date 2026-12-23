@@ -36,6 +36,67 @@ export type BossAoeType = 'ground_slam' | 'venom_nova' | 'glacier_stomp';
 
 export type BeastPosture = 'humanoid' | 'quadruped' | 'hunched' | 'low_prowl' | 'agile';
 
+export type BodyZone = 'head' | 'arms' | 'legs' | 'torso' | 'back_tail';
+
+export const BODY_ZONES: readonly BodyZone[] = [
+  'head',
+  'arms',
+  'legs',
+  'torso',
+  'back_tail',
+] as const;
+
+export const BODY_ZONE_LABELS: Readonly<Record<BodyZone, string>> = {
+  head: 'Kepala',
+  arms: 'Tangan',
+  legs: 'Kaki',
+  torso: 'Badan',
+  back_tail: 'Punggung & Ekor',
+};
+
+export const BODY_ZONE_SHORT: Readonly<Record<BodyZone, string>> = {
+  head: 'KPL',
+  arms: 'TGN',
+  legs: 'KKI',
+  torso: 'BDN',
+  back_tail: 'PNG',
+};
+
+export const BODY_ZONE_FOCUS: Readonly<Record<BodyZone, string>> = {
+  head: 'Crit • Gigitan/Tanduk',
+  arms: 'Attack • Cakar/Tebasan',
+  legs: 'Speed • Tungkai & Postur',
+  torso: 'Max HP • Armor & Kulit',
+  back_tail: 'Mobilitas • Sayap/Ekor',
+};
+
+export const SPECIES_OPTIMAL_ZONES: Readonly<Record<SpeciesId, readonly BodyZone[]>> = {
+  rabbit: ['legs', 'torso'],
+  frog: ['legs', 'torso'],
+  deer: ['head', 'legs'],
+  fox: ['legs', 'back_tail'],
+  boar: ['head', 'torso'],
+  owl: ['back_tail', 'head'],
+  wolf: ['head', 'legs'],
+  arctic_fox: ['legs', 'back_tail'],
+  turtle: ['back_tail', 'torso'],
+  eagle: ['back_tail'],
+  cobra: ['back_tail', 'head'],
+  crocodile: ['back_tail', 'torso'],
+  bear: ['arms', 'torso'],
+  tiger: ['arms', 'legs'],
+  gorilla: ['arms', 'torso'],
+  panther: ['legs', 'torso'],
+  snow_wolf: ['head', 'legs'],
+  ice_eagle: ['back_tail'],
+  scorpion: ['back_tail', 'arms'],
+  rhino: ['torso', 'head'],
+  hippo: ['head', 'torso'],
+  komodo: ['back_tail', 'torso'],
+  lion: ['head', 'arms'],
+  polar_bear: ['arms', 'torso'],
+};
+
 export type HabitatPreference = 'land' | 'water' | 'shore' | 'ruins' | 'fallen_log' | 'snow';
 
 export const POSTURE_LABELS: Readonly<Record<BeastPosture, string>> = {
@@ -1294,4 +1355,121 @@ export const SOCKET_LABELS: Record<SocketName, string> = {
 
 export function hexToCss(hex: number): string {
   return `#${hex.toString(16).padStart(6, '0')}`;
+}
+
+export function resolveSpeciesId(id: AnimalId): SpeciesId {
+  const data = ANIMAL_BY_ID[id];
+  if (data?.dnaSpeciesId) return data.dnaSpeciesId;
+  return id as SpeciesId;
+}
+
+export function getSpeciesOptimalZones(id: AnimalId): readonly BodyZone[] {
+  const sp = resolveSpeciesId(id);
+  return SPECIES_OPTIMAL_ZONES[sp] ?? ['torso'];
+}
+
+export function isOptimalZoneForSpecies(id: AnimalId, zone: BodyZone): boolean {
+  return getSpeciesOptimalZones(id).includes(zone);
+}
+
+export function getDefaultBodyZoneForSpecies(id: AnimalId): BodyZone {
+  return getSpeciesOptimalZones(id)[0] ?? 'torso';
+}
+
+export interface ZoneMutationEffect {
+  readonly bonuses: AnimalStatBonuses;
+  readonly isOptimal: boolean;
+  readonly grantsPrimarySkill: boolean;
+  readonly powerValue: number;
+  readonly summary: string;
+  readonly adaptiveNote: string;
+}
+
+/**
+ * Computes effective stat bonuses, power value, and summary for splicing ANY of the 24 species
+ * into ANY of the 5 body zones, respecting Optimal Affinity (+25%), Purity Level (+18%/lv),
+ * Apex boost (+20%), and Adaptive zone-specific stat hybridization.
+ */
+export function computeZoneMutationEffect(
+  animal: AnimalData,
+  zone: BodyZone,
+  level: 1 | 2 | 3 = 1,
+  isApex = false,
+): ZoneMutationEffect {
+  const isOptimal = isOptimalZoneForSpecies(animal.id, zone);
+  const purityMult = 1 + (Math.max(1, Math.min(3, level)) - 1) * 0.18;
+  const apexMult = isApex ? 1.2 : 1.0;
+  const affinityMult = isOptimal ? 1.25 : 0.7;
+  const totalMult = purityMult * apexMult * affinityMult;
+  const b = animal.statBonuses;
+
+  let maxHpFlat = (b.maxHpFlat ?? 0) * totalMult;
+  let attackPct = (b.attackPct ?? 0) * totalMult;
+  let speedPct = (b.speedPct ?? 0) * totalMult;
+  let armorPct = (b.armorPct ?? 0) * totalMult;
+  let critChance = (b.critChance ?? 0) * totalMult;
+  const waterSpeedPct = (b.waterSpeedPct ?? 0) * totalMult;
+  const nightDamagePct = (b.nightDamagePct ?? 0) * totalMult;
+
+  let adaptiveNote = '★ Zona Optimal (+25% Stat & Skill Utama)';
+  if (!isOptimal) {
+    const tierScale = (animal.tier === 3 ? 1.45 : animal.tier === 2 ? 1.15 : 0.85) * purityMult * apexMult;
+    switch (zone) {
+      case 'head':
+        critChance += 0.08 * tierScale;
+        attackPct += 0.08 * tierScale;
+        adaptiveNote = 'Adaptif Kepala: Taring & Indera (Crit + ATK)';
+        break;
+      case 'arms':
+        attackPct += 0.16 * tierScale;
+        adaptiveNote = animal.synergyTags.includes('venom')
+          ? 'Adaptif Tangan: Lengan Kitin Beracun (ATK + DoT)'
+          : 'Adaptif Tangan: Cakar & Otot Buas (ATK Tinggi)';
+        break;
+      case 'legs':
+        speedPct += 0.14 * tierScale;
+        adaptiveNote = 'Adaptif Kaki: Tungkai Lincah (Speed + Gerak)';
+        break;
+      case 'torso':
+        maxHpFlat += 28 * tierScale;
+        armorPct += 0.1 * tierScale;
+        adaptiveNote = 'Adaptif Badan: Pelat/Kulit Tebal (HP + Armor)';
+        break;
+      case 'back_tail':
+        speedPct += 0.07 * tierScale;
+        attackPct += 0.08 * tierScale;
+        armorPct += 0.06 * tierScale;
+        adaptiveNote = 'Adaptif Punggung/Ekor: Aksen Utilitas Seimbang';
+        break;
+    }
+  }
+
+  const parts: string[] = [];
+  if (maxHpFlat >= 1) parts.push(`HP +${Math.round(maxHpFlat)}`);
+  if (attackPct >= 0.01) parts.push(`ATK +${Math.round(attackPct * 100)}%`);
+  if (speedPct >= 0.01) parts.push(`SPD +${Math.round(speedPct * 100)}%`);
+  if (armorPct >= 0.01) parts.push(`ARM +${Math.round(armorPct * 100)}%`);
+  if (critChance >= 0.01) parts.push(`CRIT +${Math.round(critChance * 100)}%`);
+  if (waterSpeedPct >= 0.01) parts.push(`Air +${Math.round(waterSpeedPct * 100)}%`);
+  if (nightDamagePct >= 0.01) parts.push(`Malam +${Math.round(nightDamagePct * 100)}%`);
+
+  const basePwr = animal.powerValue + (isApex ? 350 : 0);
+  const powerValue = Math.round(basePwr * (isOptimal ? 1.15 : 0.95) * purityMult);
+
+  return {
+    bonuses: {
+      maxHpFlat: maxHpFlat > 0 ? maxHpFlat : undefined,
+      attackPct: attackPct > 0 ? attackPct : undefined,
+      speedPct: speedPct > 0 ? speedPct : undefined,
+      armorPct: armorPct > 0 ? armorPct : undefined,
+      critChance: critChance > 0 ? critChance : undefined,
+      waterSpeedPct: waterSpeedPct > 0 ? waterSpeedPct : undefined,
+      nightDamagePct: nightDamagePct > 0 ? nightDamagePct : undefined,
+    },
+    isOptimal,
+    grantsPrimarySkill: isOptimal,
+    powerValue,
+    summary: parts.join(' • ') || animal.statSummary,
+    adaptiveNote,
+  };
 }

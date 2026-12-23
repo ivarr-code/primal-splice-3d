@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import {
+  BODY_ZONE_LABELS,
+  BODY_ZONE_SHORT,
+  BODY_ZONES,
   hexToCss,
   TIER_COLORS,
   type AnimalData,
@@ -14,6 +17,7 @@ import {
   type BiomeConfig,
 } from '../data/biomes';
 import type {
+  BodyZoneMap,
   DamageKind,
   DayPhase,
   EventBus,
@@ -540,7 +544,9 @@ export class HudOverlay {
       ),
       events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
       events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
-      events.on('player:dnaChanged', ({ slots, apexIds }) => this.setDnaSlots(slots, apexIds)),
+      events.on('player:dnaChanged', ({ slots, apexIds, zoneMap }) =>
+        this.setDnaSlots(slots, apexIds, zoneMap),
+      ),
       events.on('mutation:changed', ({ powerScore, activeSynergies }) => {
         this.setPowerScore(powerScore);
         this.setSynergies(activeSynergies);
@@ -701,29 +707,38 @@ export class HudOverlay {
   setDnaSlots(
     slots: readonly (AnimalData | null)[],
     apexIds: ReadonlySet<string> = new Set(),
+    zoneMap?: BodyZoneMap,
   ): void {
     let filled = 0;
     for (let i = 0; i < this.dnaSlotEls.length; i++) {
       const el = this.dnaSlotEls[i];
-      const animal = slots[i];
+      const zone = BODY_ZONES[i];
+      const zoneShort = BODY_ZONE_SHORT[zone];
+      const zoneName = BODY_ZONE_LABELS[zone];
+      const zSlot = zoneMap?.[zone] ?? null;
+      const animal = zSlot ? zSlot.animal : slots[i];
+
       if (animal) {
         filled++;
-        const isApex = apexIds.has(animal.id);
+        const isApex = zSlot ? zSlot.isApex : apexIds.has(animal.id);
+        const level = zSlot?.level ?? 1;
+        const isOpt = zSlot?.isOptimal ?? true;
         const tierHex = isApex ? '#fbbf24' : hexToCss(TIER_COLORS[animal.tier]);
         const bgHex = hexToCss(animal.color);
         el.classList.add('is-filled');
         el.classList.toggle('is-apex', isApex);
         el.style.borderColor = tierHex;
         el.style.backgroundColor = bgHex;
-        const apexNote = isApex ? ' [⚡APEX +20% & +350 PWR]' : '';
-        el.title = `${animal.name} (T${animal.tier})${apexNote} — ${animal.statSummary} | Skill: ${animal.skill.name}`;
-        el.innerHTML = `${isApex ? '<span class="dna-slot-apex">★</span>' : ''}<span class="dna-slot-code">${animal.iconCode}</span><span class="dna-slot-tier" style="background:${tierHex}">T${animal.tier}</span>`;
+        const apexNote = isApex ? ' [⚡APEX]' : '';
+        const optNote = isOpt ? ' ★OPTIMAL' : ' (Adaptif)';
+        el.title = `${zoneName}: ${animal.name} Lv.${level}${apexNote}${optNote} — Skill: ${animal.skill.name}`;
+        el.innerHTML = `<span class="dna-slot-zone">${zoneShort}</span>${isApex ? '<span class="dna-slot-apex">★</span>' : ''}<span class="dna-slot-code">${animal.iconCode}</span><span class="dna-slot-tier" style="background:${tierHex}">L${level}</span>`;
       } else {
         el.classList.remove('is-filled', 'is-apex');
         el.style.borderColor = '';
         el.style.backgroundColor = '';
-        el.title = `${SLOT_LABELS[i]}: Kosong`;
-        el.innerHTML = '';
+        el.title = `${zoneName} (${SLOT_LABELS[i]}): Manusia`;
+        el.innerHTML = `<span class="dna-slot-zone dna-slot-zone--empty">${zoneShort}</span>`;
       }
     }
     this.dnaCountEl.textContent = `${filled}/${this.dnaSlotEls.length}`;

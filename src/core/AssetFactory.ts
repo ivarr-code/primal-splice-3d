@@ -660,6 +660,11 @@ export class AssetFactory {
     rightEye.position.set(0.072, 0.24, 0.185);
     baseHeadVisual.add(leftEye, rightEye);
 
+    // Independent arm materials so 5-zone 3D highlighting & progressive arm morphing never bleed into head/torso!
+    const rimTex = TextureFactory.getInstance();
+    const armSleeveMat = rimTex.applyCreatureRimLighting(tunicMat.clone());
+    const armSkinMat = rimTex.applyCreatureRimLighting(skinMat.clone());
+
     // Separated Arm Pivots + Base Human Visuals + Direct Bone Mutation Containers
     const createArm = (
       side: -1 | 1,
@@ -671,22 +676,22 @@ export class AssetFactory {
       baseVisual.name = side < 0 ? 'base_left_arm_visual' : 'base_right_arm_visual';
       pivot.add(baseVisual);
 
-      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 6), tunicMat);
+      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 6), armSleeveMat);
       shoulder.scale.set(0.92, 1.04, 0.94);
       shoulder.castShadow = true;
       baseVisual.add(shoulder);
 
-      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 4, 8), tunicMat);
+      const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.2, 4, 8), armSleeveMat);
       upper.position.set(side * 0.015, -0.15, 0);
       upper.castShadow = true;
       baseVisual.add(upper);
 
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.2, 4, 8), skinMat);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.2, 4, 8), armSkinMat);
       forearm.position.set(side * 0.02, -0.42, 0.015);
       forearm.castShadow = true;
       baseVisual.add(forearm);
 
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 6), skinMat);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 6), armSkinMat);
       hand.scale.set(0.9, 1.1, 0.95);
       hand.position.set(side * 0.02, -0.57, 0.025);
       hand.castShadow = true;
@@ -803,7 +808,7 @@ export class AssetFactory {
         socket_tail: socketTail,
         socket_body: socketBody,
       },
-      materials: [skinMat, hairMat, tunicMat, vestAccentMat, pantsMat, bootMat],
+      materials: [skinMat, hairMat, tunicMat, vestAccentMat, armSleeveMat, armSkinMat, pantsMat, bootMat],
     };
   }
 

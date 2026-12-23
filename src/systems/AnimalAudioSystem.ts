@@ -211,6 +211,36 @@ export class AnimalAudioSystem {
     }
   }
 
+  /** Plays the player's newly mutated species vocalization front-and-center during Cutscene Phase C! */
+  playMutationSpeciesRoar(animalId: AnimalId, isApex: boolean): void {
+    if (!this.ctx || !this.voiceBus || this.ctx.state !== 'running' || this.volume <= 0.005) {
+      return;
+    }
+    const baseSpecies: SpeciesId =
+      animalId === 'boss_alpha_bear'
+        ? 'bear'
+        : animalId === 'boss_emperor_scorpion'
+          ? 'scorpion'
+          : animalId === 'boss_frost_mammoth'
+            ? 'polar_bear'
+            : (animalId as SpeciesId);
+
+    const gain = this.ctx.createGain();
+    gain.gain.value = isApex ? 1.05 : 0.92;
+    const outNode = this.createSpatialOutput(gain, 0, isApex);
+    const pitch = isApex ? 0.84 : 0.96;
+
+    const cached = this.clipBuffers.get(baseSpecies);
+    if (cached) {
+      this.playClipBuffer(cached, outNode, pitch);
+    } else {
+      if (AVAILABLE_ANIMAL_CLIPS.has(baseSpecies) && !this.failedClips.has(baseSpecies)) {
+        this.ensureClipLoaded(baseSpecies);
+      }
+      this.synthesizeBioAcousticVoice(baseSpecies, outNode, pitch, 'combat');
+    }
+  }
+
   dispose(): void {
     this.activeVoices.length = 0;
     this.cooldowns.clear();

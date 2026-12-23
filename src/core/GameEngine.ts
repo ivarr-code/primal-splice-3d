@@ -6,7 +6,8 @@ import { TextureFactory } from './TextureFactory';
 import { CollisionRegistry } from '../world/CollisionRegistry';
 import { FoliageSystem } from '../world/FoliageSystem';
 import { WorldGenerator } from '../world/WorldGenerator';
-import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
+import { ANIMAL_BY_ID, type AnimalId, type BodyZone } from '../data/animals';
+import { getHeight } from '../world/TerrainHeight';
 import { EntityManager } from '../entities/EntityManager';
 import { Player } from '../entities/Player';
 import { AnimalAISystem } from '../systems/AnimalAISystem';
@@ -113,11 +114,25 @@ export class GameEngine {
   private readonly perfDebugEnabled: boolean;
   private readonly testGhostEnabled: boolean;
   private readonly testDnaIds: AnimalId[];
+  private readonly testOrbIds: AnimalId[];
   private readonly testStormEnabled: boolean;
   private testGhostTriggered = false;
   private readonly usedGhostIds = new Set<string>();
   private perfLogAccum = 0;
   private perfFpsFrames = 0;
+
+  // Full-Body Showcase Camera transition state while 5-Zone Mutation Selector is open
+  private selectorActive = false;
+  private selectorElapsed = 0;
+  private selectorHighlightZone: BodyZone | null = null;
+  private selectorHighlightColor = 0x5eead4;
+  private readonly selectorStartCamPos = new THREE.Vector3();
+  private readonly selectorStartLookAt = new THREE.Vector3();
+  private readonly selectorTargetCamPos = new THREE.Vector3();
+  private readonly selectorTargetLookAt = new THREE.Vector3();
+  private readonly selectorTmpCamPos = new THREE.Vector3();
+  private readonly selectorTmpLookAt = new THREE.Vector3();
+  private readonly selectorAnchorVec = new THREE.Vector3();
 
   private mode: GameMode = 'menu';
   private orientationPaused = false;
@@ -164,6 +179,14 @@ export class GameEngine {
           .map((s) => s.trim())
           .filter((s): s is AnimalId => s in ANIMAL_BY_ID)
           .slice(0, 5)
+      : [];
+    const rawTestOrb = urlParams.get('testOrb');
+    this.testOrbIds = rawTestOrb
+      ? rawTestOrb
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s): s is AnimalId => s in ANIMAL_BY_ID)
+          .slice(0, 6)
       : [];
 
     // Optimized PBR renderer: disable heavy MSAA on mobile GPUs for steady 60 FPS on iOS & Android
@@ -280,7 +303,7 @@ export class GameEngine {
       void toggleFullscreenLandscape();
     });
 
-    // Phase 3 & 9 Mutation System, Purge Modal & Painful Mutation Cutscene
+    // Phase 3, 9 & 17 Mutation System, Full-Body 5-Zone Selector & Progressive Visceral Cutscene
     this.mutations = new MutationSystem(
       this.player,
       this.cameraRig,
@@ -291,12 +314,18 @@ export class GameEngine {
       targets.hudRoot,
       this.player,
       this.cameraRig,
-      this.entities,
+      this.mutations.rigBuilder,
+      this.vfx,
       this.events,
     );
     this.mutationModal = new MutationModal(targets.hudRoot, this.events, {
-      onConfirm: (replaceIndex) => this.mutations.confirmPurgeAndSplice(replaceIndex),
+      onConfirmZone: (zone) => this.mutations.confirmZoneMutation(zone),
       onCancel: () => this.mutations.cancelPurge(),
+      onHighlightZone: (zone, accentHex) => {
+        this.selectorHighlightZone = zone;
+        this.selectorHighlightColor = accentHex;
+        this.mutations.highlightBodyZone(zone, accentHex, 0.72);
+      },
     });
 
     this.victoryModal = new VictoryModal(targets.hudRoot, {
@@ -359,14 +388,21 @@ export class GameEngine {
       this.events.on('engine:timeScaleChanged', ({ timeScale }) => {
         this.timeScale = timeScale;
       }),
+      this.events.on('mutation:selectZoneRequired', () => {
+        this.enterFullBodySelectorShowcase();
+      }),
       this.events.on('mutation:purgeRequired', () => {
-        this.input.setInputLocked(true);
-        this.tutorial.setGameplayVisible(false);
-        this.touchControls.setGameplayVisible(false);
+        this.enterFullBodySelectorShowcase();
       }),
       this.events.on('mutation:modalClosed', () => {
+        this.selectorActive = false;
+        this.selectorHighlightZone = null;
         if (this.mode === 'playing' && !this.mutationCutscene.isActive()) {
-          this.input.setInputLocked(false);
+          this.player.setCutscenePose('none', 0);
+          this.cameraRig.snapToTarget(this.player.position);
+          this.audio.setBgmDucked(false);
+          this.hud.setGameplayVisible(true);
+          this.input.setInputLocked(this.orientationPaused);
           this.tutorial.setGameplayVisible(true);
           this.touchControls.setGameplayVisible(true);
         }
@@ -804,6 +840,18 @@ export class GameEngine {
       this.mutations.restoreFromIds(this.testDnaIds);
     }
     this.entities.repopulateForWorldTier(1, this.player.position);
+    if (this.testOrbIds.length > 0) {
+      for (let i = 0; i < this.testOrbIds.length; i++) {
+        const orbData = ANIMAL_BY_ID[this.testOrbIds[i]];
+        if (orbData && !orbData.isBoss) {
+          const angle = (i / Math.max(1, this.testOrbIds.length)) * Math.PI * 2;
+          const dist = i === 0 ? 1.5 : 2.1;
+          const ox = this.player.position.x + Math.sin(angle) * dist;
+          const oz = this.player.position.z - Math.cos(angle) * dist;
+          this.entities.spawnDnaOrb(orbData, ox, oz, false);
+        }
+      }
+    }
     this.dayNight.setPrimeShowdown(false);
     this.dayNight.setWorldTier(1);
     if (!this.dailyChallenge.hasModifier('eternal_night')) {
@@ -871,7 +919,11 @@ export class GameEngine {
     this.combat.resetForNewRun();
     this.combat.setXpMultiplier(this.infamy.getScoreMultiplier());
     this.mutations.setWorldTierAndMutagen(wt, snap.mutagenPowerBonus ?? 0);
-    this.mutations.restoreFromIds(snap.activeDNAIds, snap.apexDNAIds ?? []);
+    if (snap.zoneMutations && Object.keys(snap.zoneMutations).length > 0) {
+      this.mutations.restoreFromZones(snap.zoneMutations);
+    } else {
+      this.mutations.restoreFromIds(snap.activeDNAIds, snap.apexDNAIds ?? []);
+    }
     this.player.restoreState(snap.playerX, snap.playerZ, snap.hp, snap.xp);
     this.entities.repopulateForWorldTier(wt, this.player.position);
     this.dayNight.setPrimeShowdown(false);
@@ -1113,6 +1165,7 @@ export class GameEngine {
       xp: this.player.xp,
       activeDNAIds: this.mutations.getActiveDNA().map((d) => d.id),
       apexDNAIds: this.mutations.getApexDNAIds(),
+      zoneMutations: this.mutations.getSavedZoneMap(),
       survivalTime: this.survivalTime,
       killsCount: this.killsCount,
       apexKills: this.apexKills,
@@ -1197,9 +1250,39 @@ export class GameEngine {
       return;
     }
 
+    if (this.selectorActive) {
+      // Full world freeze while Front Full-Body Showcase Camera frames the player for 5-Zone selection!
+      this.selectorElapsed += dt;
+      const t = Math.min(1, this.selectorElapsed / 0.45);
+      const ease = t * t * (3 - 2 * t);
+      this.selectorTmpCamPos.lerpVectors(this.selectorStartCamPos, this.selectorTargetCamPos, ease);
+      this.selectorTmpLookAt.lerpVectors(this.selectorStartLookAt, this.selectorTargetLookAt, ease);
+      this.cameraRig.camera.position.copy(this.selectorTmpCamPos);
+      this.cameraRig.camera.lookAt(this.selectorTmpLookAt);
+
+      this.player.setCutscenePose('showcase', 1);
+      this.player.updateCutsceneAnimation(dt, true);
+      if (this.selectorHighlightZone) {
+        const pulse = 0.48 + Math.sin(this.selectorElapsed * 6.5) * 0.28;
+        this.mutations.highlightBodyZone(this.selectorHighlightZone, this.selectorHighlightColor, pulse);
+      }
+
+      this.updateShadowCameraFollow();
+      this.renderer.render(this.scene, this.cameraRig.camera);
+      this.mutationModal.updateConnectorLines(
+        this.cameraRig.camera,
+        (zone, out) => this.mutations.rigBuilder.getZoneWorldAnchor(this.player.getRig(), zone, out),
+        window.innerWidth,
+        window.innerHeight,
+      );
+      this.hud.updateFps(rawDt > 0 ? rawDt : dt);
+      return;
+    }
+
     if (this.mutationCutscene.isActive()) {
-      // World, AI & combat timers freeze while the character undergoes painful transformation!
+      // World, AI & combat timers freeze while the character undergoes staged painful transformation!
       this.mutationCutscene.update(dt);
+      this.vfx.updateParticlesOnly(dt);
       this.entities.updateParticlesOnly(dt);
       this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
@@ -1510,6 +1593,43 @@ export class GameEngine {
         accentColor: '#ef4444',
       });
     }
+  }
+
+  private enterFullBodySelectorShowcase(): void {
+    this.selectorActive = true;
+    this.selectorElapsed = 0;
+    this.input.setInputLocked(true);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.hud.setGameplayVisible(false);
+    this.tutorial.setGameplayVisible(false);
+    this.touchControls.setGameplayVisible(false);
+    this.audio.setBgmDucked(true);
+
+    // Snapshot current camera pose for smooth ~0.45s transition to Front Full-Body Showcase
+    this.selectorStartCamPos.copy(this.cameraRig.camera.position);
+    this.cameraRig.getDesiredPose(this.player.position, this.selectorAnchorVec, this.selectorStartLookAt);
+
+    const scale = Math.max(1.0, this.player.visualScale);
+    const yaw = this.player.facingYaw;
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    // Slightly wider on short mobile landscape so head-to-toe fits cleanly between top header and bottom edge
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const frontDist = (aspect > 1.9 ? 4.35 : 3.95) * scale;
+    const cx = this.player.position.x + fwdX * frontDist;
+    const cz = this.player.position.z + fwdZ * frontDist;
+    const groundAtCam = getHeight(cx, cz);
+    const cy = Math.max(this.player.position.y + 1.12 * scale, groundAtCam + 0.85);
+
+    this.selectorTargetCamPos.set(cx, cy, cz);
+    this.selectorTargetLookAt.set(
+      this.player.position.x,
+      this.player.position.y + 1.02 * scale,
+      this.player.position.z,
+    );
+    this.player.setCutscenePose('showcase', 1);
   }
 
   private handleResize(): void {
