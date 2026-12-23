@@ -23,6 +23,12 @@ import {
 import { RUIN_CLUSTERS } from '../world/WorldGenerator';
 import { Animal } from './Animal';
 import { DnaOrb } from './DnaOrb';
+import { RivalChimera } from './RivalChimera';
+import {
+  getWorldTierAttackMultiplier,
+  getWorldTierHpMultiplier,
+  getWorldTierSpeedMultiplier,
+} from '../systems/InfamySystem';
 
 const BOSS_RESPAWN_DELAY_SEC = 90;
 
@@ -67,6 +73,20 @@ interface PoisonPuddleHazard {
   tickTimer: number;
   damagePerTick: number;
   onHitPlayer: (damage: number, x: number, z: number) => void;
+}
+
+interface ActiveEnemyProjectile {
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  pos: THREE.Vector3;
+  dirX: number;
+  dirZ: number;
+  speed: number;
+  traveled: number;
+  maxDistance: number;
+  trailAccum: number;
+  color: number;
+  onHitPlayer: (x: number, z: number) => void;
 }
 
 export interface ProjectileHitCallback {
@@ -139,7 +159,10 @@ export class EntityManager {
   private readonly telegraphs: AoeTelegraphEffect[] = [];
   private readonly puddles: PoisonPuddleHazard[] = [];
   private readonly projectiles: ActiveProjectile[] = [];
+  private readonly enemyProjectiles: ActiveEnemyProjectile[] = [];
   private readonly bossRespawnTimers = new Map<BossId, number>();
+  private activeRival: RivalChimera | null = null;
+  private worldTier = 1;
 
   private respawnCheckTimer = 0;
 
@@ -168,6 +191,132 @@ export class EntityManager {
 
   getAnimals(): readonly Animal[] {
     return this.animals;
+  }
+
+  getActiveRival(): RivalChimera | null {
+    return this.activeRival;
+  }
+
+  setWorldTier(worldTier: number): void {
+    this.worldTier = Math.max(1, Math.floor(worldTier));
+  }
+
+  /** Resets wildlife & bosses for a higher World Tier Endless Loop with scaled stats. */
+  repopulateForWorldTier(worldTier: number, playerPos: THREE.Vector3): void {
+    this.worldTier = Math.max(1, Math.floor(worldTier));
+    this.removeRival();
+    this.calmAllAnimals();
+
+    for (const a of this.animals) {
+      this.root.remove(a.mesh);
+      a.dispose();
+    }
+    this.animals.length = 0;
+
+    for (const o of this.orbs) {
+      this.root.remove(o.mesh);
+      o.dispose();
+    }
+    this.orbs.length = 0;
+    this.bossRespawnTimers.clear();
+    this.populateInitialWildlife(playerPos);
+  }
+
+  /** Spawns a Rival Chimera (Lv.1..4) 70-95u away or Prime Sovereign (Lv.5) near the center altar. */
+  spawnRival(level: number, worldTier: number, playerPos: THREE.Vector3): RivalChimera {
+    this.removeRival();
+    const isPrime = level >= 5;
+    let spawnX = 0;
+    let spawnZ = 0;
+
+    if (isPrime) {
+      // Spawn Prime Sovereign near the central altar, offset safely from player if player is right at origin
+      const pDist = Math.hypot(playerPos.x, playerPos.z);
+      if (pDist < 26) {
+        const ang = Math.atan2(-playerPos.z || 1, -playerPos.x || 0.5);
+        spawnX = Math.cos(ang) * 34;
+        spawnZ = Math.sin(ang) * 34;
+      } else {
+        spawnX = 0;
+        spawnZ = -6;
+      }
+    } else {
+      let found = false;
+      for (let i = 0; i < 36; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 70 + Math.random() * 25;
+        const cx = playerPos.x + Math.cos(ang) * dist;
+        const cz = playerPos.z + Math.sin(ang) * dist;
+        if (Math.hypot(cx, cz) > PLAYABLE_RADIUS - 12) continue;
+        if (getHeight(cx, cz) < 0.8) continue;
+        if (this.collisions.hasOverlap(cx, cz, 1.5, 1.0)) continue;
+        spawnX = cx;
+        spawnZ = cz;
+        found = true;
+        break;
+      }
+      if (!found) {
+        const inward = Math.atan2(-playerPos.z, -playerPos.x);
+        spawnX = playerPos.x + Math.cos(inward) * 68;
+        spawnZ = playerPos.z + Math.sin(inward) * 68;
+      }
+    }
+
+    const rival = new RivalChimera(level, worldTier, spawnX, spawnZ, this.assets);
+    this.activeRival = rival;
+    this.root.add(rival.mesh);
+    this.spawnImpactParticles(
+      { x: spawnX, y: rival.position.y + 1.5, z: spawnZ },
+      isPrime ? 0xfbbf24 : 0xef4444,
+      28,
+      8.5,
+    );
+    return rival;
+  }
+
+  removeRival(): void {
+    if (!this.activeRival) return;
+    this.root.remove(this.activeRival.mesh);
+    this.activeRival.dispose();
+    this.activeRival = null;
+  }
+
+  /** Launches a toxic enemy projectile (Rival Venom Spit / Prime Sovereign Venom Barrage). */
+  spawnEnemyProjectile(
+    origin: THREE.Vector3,
+    dirX: number,
+    dirZ: number,
+    speed: number,
+    maxDistance: number,
+    color: number,
+    onHitPlayer: (x: number, z: number) => void,
+  ): void {
+    const material = new THREE.MeshStandardMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: 0.95,
+      flatShading: true,
+      roughness: 0.2,
+    });
+    const mesh = new THREE.Mesh(this.assets.getProjectileGeometry(), material);
+    mesh.scale.setScalar(1.25);
+    const pos = new THREE.Vector3(origin.x + dirX * 1.2, origin.y + 1.4, origin.z + dirZ * 1.2);
+    mesh.position.copy(pos);
+    this.root.add(mesh);
+
+    this.enemyProjectiles.push({
+      mesh,
+      material,
+      pos,
+      dirX,
+      dirZ,
+      speed,
+      traveled: 0,
+      maxDistance,
+      trailAccum: 0,
+      color,
+      onHitPlayer,
+    });
   }
 
   getOrbs(): readonly DnaOrb[] {
@@ -445,12 +594,18 @@ export class EntityManager {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       this.disposeProjectile(i);
     }
+    for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
+      this.disposeEnemyProjectile(i);
+    }
   }
 
   update(dt: number, playerPos: THREE.Vector3, cameraQuat: THREE.Quaternion): void {
-    // 1. Update animal visual poses & HP bars
+    // 1. Update animal & active Rival visual poses
     for (let i = 0; i < this.animals.length; i++) {
       this.animals[i].updateVisuals(dt, cameraQuat);
+    }
+    if (this.activeRival && this.activeRival.alive) {
+      this.activeRival.updateVisuals(dt);
     }
 
     // 2. Update DNA Orbs and prune expired ones
@@ -550,12 +705,55 @@ export class EntityManager {
 
       const hitProp = this.collisions.hasOverlap(proj.pos.x, proj.pos.z, 0.3, 0);
       const outOfBounds = Math.hypot(proj.pos.x, proj.pos.z) > PLAYABLE_RADIUS;
+      let hitRival = false;
+      if (!hitAnimal && this.activeRival && this.activeRival.alive) {
+        const rdx = this.activeRival.position.x - proj.pos.x;
+        const rdz = this.activeRival.position.z - proj.pos.z;
+        const rHit = this.activeRival.collisionRadius + 0.65;
+        if (rdx * rdx + rdz * rdz <= rHit * rHit) {
+          hitRival = true;
+        }
+      }
 
-      if (hitAnimal || hitProp || outOfBounds || proj.traveled >= proj.maxDistance) {
+      if (hitAnimal || hitRival || hitProp || outOfBounds || proj.traveled >= proj.maxDistance) {
         const { x, y, z } = proj.pos;
         const cb = proj.onHit;
         this.disposeProjectile(i);
         cb(x, y, z, hitAnimal);
+      }
+    }
+
+    // 5b. Update Rival / Prime Sovereign enemy projectiles
+    for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
+      const ep = this.enemyProjectiles[i];
+      const step = ep.speed * dt;
+      ep.pos.x += ep.dirX * step;
+      ep.pos.z += ep.dirZ * step;
+      ep.traveled += step;
+
+      const groundY = getHeight(ep.pos.x, ep.pos.z);
+      ep.pos.y = Math.max(groundY + 0.9, ep.pos.y + (groundY + 1.1 - ep.pos.y) * Math.min(1, 10 * dt));
+      ep.mesh.position.copy(ep.pos);
+      ep.mesh.rotation.y += dt * 11;
+
+      ep.trailAccum += dt;
+      if (ep.trailAccum >= 0.05) {
+        ep.trailAccum = 0;
+        this.spawnImpactParticles(ep.pos, ep.color, 1, 1.8);
+      }
+
+      const pdx = playerPos.x - ep.pos.x;
+      const pdz = playerPos.z - ep.pos.z;
+      const hitPlayer = pdx * pdx + pdz * pdz <= 1.25 * 1.25;
+      const hitProp = this.collisions.hasOverlap(ep.pos.x, ep.pos.z, 0.32, 0);
+      const outOfBounds = Math.hypot(ep.pos.x, ep.pos.z) > PLAYABLE_RADIUS;
+
+      if (hitPlayer || hitProp || outOfBounds || ep.traveled >= ep.maxDistance) {
+        const { x, y, z } = ep.pos;
+        const cb = ep.onHitPlayer;
+        this.spawnImpactParticles({ x, y, z }, ep.color, 9, 4.8);
+        this.disposeEnemyProjectile(i);
+        if (hitPlayer) cb(x, z);
       }
     }
 
@@ -643,6 +841,8 @@ export class EntityManager {
     for (let i = this.telegraphs.length - 1; i >= 0; i--) this.disposeTelegraph(i);
     for (let i = this.puddles.length - 1; i >= 0; i--) this.disposePuddle(i);
     for (let i = this.projectiles.length - 1; i >= 0; i--) this.disposeProjectile(i);
+    for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) this.disposeEnemyProjectile(i);
+    this.removeRival();
 
     for (const s of this.slashes) {
       this.root.remove(s.mesh);
@@ -681,6 +881,13 @@ export class EntityManager {
     this.projectiles.splice(idx, 1);
     this.root.remove(proj.mesh);
     proj.material.dispose();
+  }
+
+  private disposeEnemyProjectile(idx: number): void {
+    const ep = this.enemyProjectiles[idx];
+    this.enemyProjectiles.splice(idx, 1);
+    this.root.remove(ep.mesh);
+    ep.material.dispose();
   }
 
   private maintainPopulation(playerPos: THREE.Vector3): void {
@@ -835,7 +1042,15 @@ export class EntityManager {
       }
       if (tooClose) continue;
 
-      const animal = new Animal(species, x, z, this.assets);
+      const animal = new Animal(
+        species,
+        x,
+        z,
+        this.assets,
+        getWorldTierHpMultiplier(this.worldTier),
+        getWorldTierAttackMultiplier(this.worldTier),
+        getWorldTierSpeedMultiplier(this.worldTier),
+      );
       this.animals.push(animal);
       this.root.add(animal.mesh);
       return true;

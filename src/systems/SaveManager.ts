@@ -30,6 +30,11 @@ export interface SaveSnapshot {
   apexKills: number;
   powerScore: number;
   timeOfDay?: number;
+  worldTier?: number;
+  threatLevel?: number;
+  threatPoints?: number;
+  rivalKills?: number;
+  mutagenPowerBonus?: number;
   timestamp: number;
 }
 
@@ -224,6 +229,11 @@ export class SaveManager {
     const rawTime = num(obj.timeOfDay);
     const timeOfDay =
       rawTime !== null ? ((rawTime % 1) + 1) % 1 : undefined;
+    const worldTier = Math.max(1, Math.floor(num(obj.worldTier) ?? 1));
+    const threatLevel = Math.max(0, Math.min(5, Math.floor(num(obj.threatLevel) ?? 0)));
+    const threatPoints = Math.max(0, Math.round(num(obj.threatPoints) ?? 0));
+    const rivalKills = Math.max(0, Math.floor(num(obj.rivalKills) ?? 0));
+    const mutagenPowerBonus = Math.max(0, Math.round(num(obj.mutagenPowerBonus) ?? 0));
 
     return {
       version: 1,
@@ -239,6 +249,11 @@ export class SaveManager {
       apexKills: Math.max(0, Math.floor(apexKills)),
       powerScore: Math.max(0, Math.round(powerScore)),
       timeOfDay,
+      worldTier,
+      threatLevel,
+      threatPoints,
+      rivalKills,
+      mutagenPowerBonus,
       timestamp,
     };
   }

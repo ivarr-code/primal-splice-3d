@@ -15,6 +15,8 @@ import type {
 } from '../core/EventBus';
 import type { Animal } from '../entities/Animal';
 import type { DnaOrb } from '../entities/DnaOrb';
+import type { RivalChimera } from '../entities/RivalChimera';
+import { formatRomanWorldTier } from '../systems/InfamySystem';
 import { formatSurvivalTime } from '../systems/LeaderboardService';
 import {
   getLakeRadiusAtAngle,
@@ -95,6 +97,10 @@ export class HudOverlay {
   private readonly biomeZoneEl: HTMLElement;
   private readonly biomeNameEl: HTMLElement;
   private readonly timePillEl: HTMLElement;
+  private readonly infamyLabelEl: HTMLElement;
+  private readonly infamyFillEl: HTMLElement;
+  private readonly infamyPillEl: HTMLElement;
+  private readonly worldTierBadgeEl: HTMLElement;
 
   private readonly timerEl: HTMLElement;
   private readonly muteBtnEl: HTMLButtonElement;
@@ -111,8 +117,10 @@ export class HudOverlay {
   private readonly skillSlotRefs: DesktopSkillSlotRefs[] = [];
   private readonly floatingLayerEl: HTMLElement;
   private readonly bossBarEl: HTMLElement;
+  private readonly bossTagEl: HTMLElement;
   private readonly bossNameEl: HTMLElement;
   private readonly bossHpTextEl: HTMLElement;
+  private readonly bossDnaRowEl: HTMLElement;
   private readonly bossHpTrailEl: HTMLElement;
   private readonly bossHpFillEl: HTMLElement;
   private readonly orbPromptEl: HTMLElement;
@@ -224,10 +232,33 @@ export class HudOverlay {
 
     zoneTimeRow.append(biomeBadge, this.timePillEl);
 
+    // Compact Infamy Lv.X progress bar + World Tier pill stacked cleanly below Zone/Time
+    const infamyRow = document.createElement('div');
+    infamyRow.className = 'hud-infamy-row';
+
+    this.infamyPillEl = document.createElement('div');
+    this.infamyPillEl.className = 'hud-panel hud-infamy-pill';
+    this.infamyLabelEl = document.createElement('span');
+    this.infamyLabelEl.className = 'infamy-label';
+    this.infamyLabelEl.textContent = 'INFAMY LV.0';
+
+    const infamyTrack = document.createElement('div');
+    infamyTrack.className = 'infamy-track';
+    this.infamyFillEl = document.createElement('div');
+    this.infamyFillEl.className = 'infamy-fill';
+    infamyTrack.appendChild(this.infamyFillEl);
+    this.infamyPillEl.append(this.infamyLabelEl, infamyTrack);
+
+    this.worldTierBadgeEl = document.createElement('div');
+    this.worldTierBadgeEl.className = 'hud-panel hud-wt-pill';
+    this.worldTierBadgeEl.hidden = true;
+
+    infamyRow.append(this.infamyPillEl, this.worldTierBadgeEl);
+
     this.synergyWrapEl = document.createElement('div');
     this.synergyWrapEl.className = 'hud-synergies';
 
-    leftCol.append(statusPanel, zoneTimeRow, this.synergyWrapEl);
+    leftCol.append(statusPanel, zoneTimeRow, infamyRow, this.synergyWrapEl);
 
     // Right column: Utility buttons + Circular Mini-Map + Auto-save indicator
     const rightCol = document.createElement('div');
@@ -351,9 +382,9 @@ export class HudOverlay {
     const bossHeader = document.createElement('div');
     bossHeader.className = 'boss-bar-head';
 
-    const bossTag = document.createElement('span');
-    bossTag.className = 'boss-tag';
-    bossTag.textContent = 'BOSS';
+    this.bossTagEl = document.createElement('span');
+    this.bossTagEl.className = 'boss-tag';
+    this.bossTagEl.textContent = 'BOSS';
 
     this.bossNameEl = document.createElement('strong');
     this.bossNameEl.className = 'boss-name';
@@ -361,7 +392,10 @@ export class HudOverlay {
     this.bossHpTextEl = document.createElement('span');
     this.bossHpTextEl.className = 'boss-hp-text';
 
-    bossHeader.append(bossTag, this.bossNameEl, this.bossHpTextEl);
+    bossHeader.append(this.bossTagEl, this.bossNameEl, this.bossHpTextEl);
+
+    this.bossDnaRowEl = document.createElement('div');
+    this.bossDnaRowEl.className = 'boss-dna-row';
 
     const bossTrack = document.createElement('div');
     bossTrack.className = 'boss-hp-track';
@@ -371,7 +405,7 @@ export class HudOverlay {
     this.bossHpFillEl.className = 'boss-hp-fill';
     bossTrack.append(this.bossHpTrailEl, this.bossHpFillEl);
 
-    this.bossBarEl.append(bossHeader, bossTrack);
+    this.bossBarEl.append(bossHeader, this.bossDnaRowEl, bossTrack);
 
     bottomCenterStack.append(this.orbPromptEl, dnaDock, this.bossBarEl);
 
@@ -460,6 +494,7 @@ export class HudOverlay {
       events.on('hud:orbPrompt', ({ animal, isApex }) => this.setOrbPrompt(animal, Boolean(isApex))),
       events.on('hud:toast', ({ message, accentColor }) => this.showToast(message, accentColor)),
       events.on('codex:unlock', (item) => this.enqueueUnlockToast(item)),
+      events.on('infamy:changed', (info) => this.setInfamyState(info)),
       events.on('save:saved', () => this.flashSavedIndicator()),
       events.on('audio:muteChanged', ({ muted }) => this.setMutedVisual(muted)),
       events.on('combat:damage', ({ target, amount, worldPos, kind }) =>
@@ -581,19 +616,84 @@ export class HudOverlay {
     this.dnaCountEl.textContent = `${filled}/${this.dnaSlotEls.length}`;
   }
 
-  /** Shows or updates the contextual Bottom-Center Boss HP Bar with smooth trailing damage bar. */
-  updateBossBar(boss: Animal | null): void {
+  setInfamyState(info: {
+    threatLevel: number;
+    threatPoints: number;
+    prevThreshold: number;
+    nextThreshold: number;
+    worldTier: number;
+    rivalActive: boolean;
+    primeActive: boolean;
+  }): void {
+    const lv = info.threatLevel;
+    const span = Math.max(1, info.nextThreshold - info.prevThreshold);
+    const pct = lv >= 5 ? 100 : Math.max(0, Math.min(100, ((info.threatPoints - info.prevThreshold) / span) * 100));
+
+    this.infamyLabelEl.textContent = info.primeActive
+      ? 'PRIME SHOWDOWN'
+      : info.rivalActive
+        ? `RIVAL LV.${lv}`
+        : `INFAMY LV.${lv}`;
+    this.infamyFillEl.style.width = `${pct.toFixed(1)}%`;
+    this.infamyPillEl.classList.toggle('is-alert', info.rivalActive || info.primeActive || lv >= 4);
+
+    if (info.worldTier > 1) {
+      this.worldTierBadgeEl.hidden = false;
+      this.worldTierBadgeEl.textContent = `WT ${formatRomanWorldTier(info.worldTier)}`;
+    } else {
+      this.worldTierBadgeEl.hidden = true;
+    }
+  }
+
+  /** Shows or updates the contextual Bottom-Center Boss / Rival / Prime Sovereign HP Bar. */
+  updateBossBar(boss: Animal | null, rival: RivalChimera | null = null): void {
+    if (rival && rival.alive) {
+      const pct = Math.max(0, Math.min(100, (rival.hp / Math.max(1, rival.maxHp)) * 100));
+      const widthStr = `${pct.toFixed(1)}%`;
+      this.bossBarEl.classList.remove('is-purple');
+      this.bossBarEl.classList.toggle('is-rival', !rival.isPrime);
+      this.bossBarEl.classList.toggle('is-prime', rival.isPrime);
+      this.bossTagEl.textContent = rival.isPrime
+        ? rival.phase === 2
+          ? 'PHASE II'
+          : 'PHASE I'
+        : `RIVAL LV.${rival.level}`;
+      this.bossNameEl.textContent = rival.name;
+      this.bossHpTextEl.textContent = `${Math.ceil(rival.hp)} / ${rival.maxHp}`;
+      this.bossHpFillEl.style.width = widthStr;
+      this.bossHpTrailEl.style.width = widthStr;
+
+      // Render compact Rival DNA badges
+      if (this.bossDnaRowEl.dataset.uid !== String(rival.uid)) {
+        this.bossDnaRowEl.dataset.uid = String(rival.uid);
+        this.bossDnaRowEl.innerHTML = rival.dna
+          .map((d) => {
+            const bg = hexToCss(d.color);
+            const border = rival.isPrime ? '#fbbf24' : hexToCss(TIER_COLORS[d.tier]);
+            return `<span class="boss-dna-chip" style="background:${bg};border-color:${border}" title="${d.name}">${d.iconCode}</span>`;
+          })
+          .join('');
+      }
+      this.bossDnaRowEl.hidden = false;
+      this.bossBarEl.classList.add('is-visible');
+      return;
+    }
+
     if (!boss || !boss.alive) {
-      this.bossBarEl.classList.remove('is-visible');
+      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-prime');
+      this.bossDnaRowEl.hidden = true;
       return;
     }
 
     const pct = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
     const widthStr = `${pct.toFixed(1)}%`;
     const isEmperor = boss.data.id === 'boss_emperor_scorpion';
+    this.bossBarEl.classList.remove('is-rival', 'is-prime');
     this.bossBarEl.classList.toggle('is-purple', isEmperor);
+    this.bossTagEl.textContent = 'BOSS';
     this.bossNameEl.textContent = boss.data.name;
     this.bossHpTextEl.textContent = `${Math.ceil(boss.hp)} / ${boss.maxHp}`;
+    this.bossDnaRowEl.hidden = true;
     this.bossHpFillEl.style.width = widthStr;
     this.bossHpTrailEl.style.width = widthStr;
     this.bossBarEl.classList.add('is-visible');
@@ -766,6 +866,7 @@ export class HudOverlay {
     animals: readonly Animal[],
     orbs: readonly DnaOrb[],
     elapsed: number,
+    rival: RivalChimera | null = null,
   ): void {
     if (!this.minimapCtx) return;
     this.minimapAccum += dt;
@@ -890,6 +991,25 @@ export class HudOverlay {
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Active Rival Chimera / Prime Sovereign pulsing crimson skull/crown marker
+    if (rival && rival.alive) {
+      const rx = cx + rival.position.x * scale;
+      const ry = cy + rival.position.z * scale;
+      const pulse = 5.4 + Math.sin(elapsed * 8) * 1.4;
+      ctx.beginPath();
+      ctx.arc(rx, ry, pulse + 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = rival.isPrime ? 'rgba(251, 191, 36, 0.35)' : 'rgba(239, 68, 68, 0.35)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4.4, 0, Math.PI * 2);
+      ctx.fillStyle = rival.isPrime ? '#fbbf24' : '#ef4444';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
       ctx.stroke();
     }
 

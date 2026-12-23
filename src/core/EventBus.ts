@@ -183,6 +183,37 @@ export interface GameEventMap {
   'codex:updated': {
     percent: number;
   };
+  'infamy:changed': {
+    threatLevel: number;
+    threatPoints: number;
+    prevThreshold: number;
+    nextThreshold: number;
+    worldTier: number;
+    rivalActive: boolean;
+    primeActive: boolean;
+  };
+  'rival:spawned': {
+    name: string;
+    title: string;
+    level: number;
+    isPrime: boolean;
+    dna: readonly AnimalData[];
+  };
+  'rival:defeated': {
+    name: string;
+    level: number;
+    isPrime: boolean;
+    mutagenPowerBonus: number;
+    xpReward: number;
+    worldPos: WorldPoint;
+  };
+  'prime:phaseTwo': {
+    name: string;
+  };
+  'worldTier:advanced': {
+    worldTier: number;
+    heirloomId: AnimalData['id'];
+  };
   DNA_COLLECTED: {
     animal: AnimalData;
     isApex: boolean;

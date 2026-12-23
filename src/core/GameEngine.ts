@@ -12,9 +12,11 @@ import { CameraRig } from '../systems/CameraRig';
 import { CodexManager } from '../systems/CodexManager';
 import { CombatSystem } from '../systems/CombatSystem';
 import { DayNightSystem, DEFAULT_START_TIME_OF_DAY } from '../systems/DayNightSystem';
-import { LeaderboardService } from '../systems/LeaderboardService';
+import { formatRomanWorldTier, InfamySystem } from '../systems/InfamySystem';
+import { LeaderboardService, sanitizePlayerName, type SubmitRunResult } from '../systems/LeaderboardService';
 import { MutationCutscene } from '../systems/MutationCutscene';
 import { MutationSystem } from '../systems/MutationSystem';
+import { RivalAISystem } from '../systems/RivalAISystem';
 import { SaveManager } from '../systems/SaveManager';
 import { VfxSystem } from '../systems/VfxSystem';
 import { CodexModal } from '../ui/CodexModal';
@@ -26,6 +28,7 @@ import {
   TouchControls,
   tryLockLandscape,
 } from '../ui/TouchControls';
+import { VictoryModal } from '../ui/VictoryModal';
 
 export interface EngineMountTargets {
   canvas: HTMLCanvasElement;
@@ -33,7 +36,7 @@ export interface EngineMountTargets {
   touchRoot: HTMLElement;
 }
 
-type GameMode = 'menu' | 'playing' | 'paused' | 'gameover';
+type GameMode = 'menu' | 'playing' | 'paused' | 'gameover' | 'victory';
 
 const AUTO_SAVE_INTERVAL_SEC = 15;
 
@@ -54,6 +57,8 @@ export class GameEngine {
   readonly world: WorldGenerator;
   readonly entities: EntityManager;
   readonly animalAI: AnimalAISystem;
+  readonly rivalAI: RivalAISystem;
+  readonly infamy: InfamySystem;
   readonly combat: CombatSystem;
   readonly mutations: MutationSystem;
   readonly mutationCutscene: MutationCutscene;
@@ -66,6 +71,7 @@ export class GameEngine {
   readonly player: Player;
   readonly hud: HudOverlay;
   readonly mutationModal: MutationModal;
+  readonly victoryModal: VictoryModal;
   readonly leaderboardPanel: LeaderboardPanel;
   readonly codexModal: CodexModal;
   readonly touchControls: TouchControls;
@@ -100,6 +106,7 @@ export class GameEngine {
   private killsCount = 0;
   private apexKills = 0;
   private autoSaveAccum = 0;
+  private victorySlowMoTimer = 0;
   private playerName: string;
 
   private readonly engineUnsubscribers: Array<() => void> = [];
@@ -180,6 +187,8 @@ export class GameEngine {
     });
 
     this.animalAI = new AnimalAISystem(this.entities, this.collisions, this.events);
+    this.rivalAI = new RivalAISystem(this.entities, this.collisions, this.events);
+    this.infamy = new InfamySystem(this.events);
     this.combat = new CombatSystem(
       this.player,
       this.entities,
@@ -234,6 +243,13 @@ export class GameEngine {
     this.mutationModal = new MutationModal(targets.hudRoot, this.events, {
       onConfirm: (replaceIndex) => this.mutations.confirmPurgeAndSplice(replaceIndex),
       onCancel: () => this.mutations.cancelPurge(),
+    });
+
+    this.victoryModal = new VictoryModal(targets.hudRoot, {
+      onClaimVictory: () => this.handleClaimVictory(),
+      onContinueEndless: (heirloomId) => this.handleEnterNextWorldTier(heirloomId),
+      onPlayAgain: () => this.startNewRun(),
+      onBackToMenu: () => this.returnToStartMenu(),
     });
 
     // Phase 4 & 6 Start / Pause Leaderboard / Settings / Game Over Overlays
@@ -309,8 +325,9 @@ export class GameEngine {
           }
         });
       }),
-      this.events.on('mutation:spliced', () => {
+      this.events.on('mutation:spliced', ({ isPurge }) => {
         if (this.mode === 'playing' && !this.player.isDead) {
+          this.infamy.addThreatFromMutation(this.mutations.getActiveDNA().length, isPurge);
           this.saveCurrentRun();
         }
       }),
@@ -319,6 +336,33 @@ export class GameEngine {
         this.killsCount += 1;
         if (animal.isBoss || animal.tier === 3) {
           this.apexKills += 1;
+        }
+        this.infamy.addThreatFromKill(animal.tier, Boolean(animal.isBoss));
+      }),
+      this.events.on('rival:defeated', ({ name, level, isPrime, mutagenPowerBonus, xpReward }) => {
+        if (this.mode !== 'playing') return;
+        this.killsCount += 1;
+        this.apexKills += 1;
+        this.infamy.markRivalDefeated(level, isPrime);
+        this.mutations.addMutagenPowerBonus(mutagenPowerBonus);
+        this.audio.setRivalEncounter(false);
+        this.dayNight.setPrimeShowdown(false);
+
+        if (isPrime) {
+          // Dramatic 1.2s slow-motion climax before opening the Victory Modal!
+          this.timeScale = 0.18;
+          this.victorySlowMoTimer = 1.2;
+          this.cameraRig.addTrauma(0.75);
+          this.events.emit('hud:toast', {
+            message: `👑 ${name} TUMBANG! Pulau telah ditaklukkan!`,
+            accentColor: '#fbbf24',
+          });
+        } else {
+          this.events.emit('hud:toast', {
+            message: `⚡ MUTAGEN CORE (${name}): +${mutagenPowerBonus} PWR, +${xpReward} XP & Apex DNA Orb!`,
+            accentColor: '#fbbf24',
+          });
+          this.saveCurrentRun();
         }
       }),
       this.events.on('player:died', () => {
@@ -398,6 +442,7 @@ export class GameEngine {
     this.engineUnsubscribers.length = 0;
     this.touchControls.dispose();
     this.codexModal.dispose();
+    this.victoryModal.dispose();
     this.leaderboardPanel.dispose();
     this.mutationModal.dispose();
     this.mutationCutscene.dispose();
@@ -501,6 +546,12 @@ export class GameEngine {
   }
 
   private returnToStartMenu(): void {
+    this.victoryModal.hide();
+    this.victorySlowMoTimer = 0;
+    this.entities.removeRival();
+    this.dayNight.setPrimeShowdown(false);
+    this.dayNight.setWorldTier(1);
+    this.audio.setRivalEncounter(false);
     this.hud.clearFloatingTexts();
     this.combat.resetForNewRun();
     this.player.respawn();
@@ -514,27 +565,35 @@ export class GameEngine {
     }
     this.saveManager.clear();
     this.codex.resetRunTrackers();
+    this.infamy.resetForNewRun();
     this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     this.survivalTime = 0;
     this.killsCount = 0;
     this.apexKills = 0;
     this.autoSaveAccum = 0;
     this.hitstopTimer = 0;
+    this.victorySlowMoTimer = 0;
     this.timeScale = 1.0;
 
     this.hud.clearFloatingTexts();
     this.hud.setSurvivalTime(0);
+    this.victoryModal.hide();
     this.leaderboardPanel.hideStartScreen();
     this.leaderboardPanel.hideGameOver();
     this.leaderboardPanel.hideLeaderboard();
 
+    this.combat.setXpMultiplier(1.0);
     this.combat.respawnPlayer();
+    this.entities.repopulateForWorldTier(1, this.player.position);
+    this.dayNight.setPrimeShowdown(false);
+    this.dayNight.setWorldTier(1);
     this.dayNight.setTimeOfDay(DEFAULT_START_TIME_OF_DAY);
     this.cameraRig.resetAngles(Math.PI, 18);
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
     this.audio.setBgmDucked(false);
+    this.audio.setRivalEncounter(false);
     this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
@@ -557,31 +616,129 @@ export class GameEngine {
     this.apexKills = snap.apexKills;
     this.autoSaveAccum = 0;
     this.hitstopTimer = 0;
+    this.victorySlowMoTimer = 0;
     this.timeScale = 1.0;
+
+    const wt = snap.worldTier ?? 1;
+    this.infamy.restoreState(
+      wt,
+      snap.threatLevel ?? 0,
+      snap.threatPoints ?? 0,
+      snap.rivalKills ?? 0,
+    );
 
     this.hud.clearFloatingTexts();
     this.hud.setSurvivalTime(this.survivalTime);
+    this.victoryModal.hide();
     this.leaderboardPanel.hideStartScreen();
     this.leaderboardPanel.hideGameOver();
     this.leaderboardPanel.hideLeaderboard();
 
     this.combat.resetForNewRun();
-    // Restore mutations & Apex upgrades first so maxHp, chimera rig, and cameraRig.scaleFactor match saved run
+    this.combat.setXpMultiplier(this.infamy.getScoreMultiplier());
+    this.mutations.setWorldTierAndMutagen(wt, snap.mutagenPowerBonus ?? 0);
     this.mutations.restoreFromIds(snap.activeDNAIds, snap.apexDNAIds ?? []);
     this.player.restoreState(snap.playerX, snap.playerZ, snap.hp, snap.xp);
+    this.entities.repopulateForWorldTier(wt, this.player.position);
+    this.dayNight.setPrimeShowdown(false);
+    this.dayNight.setWorldTier(wt);
     this.dayNight.setTimeOfDay(snap.timeOfDay ?? DEFAULT_START_TIME_OF_DAY);
-    this.entities.calmAllAnimals();
     this.cameraRig.snapToTarget(this.player.position);
 
     this.mode = 'playing';
     this.audio.setBgmDucked(false);
+    this.audio.setRivalEncounter(false);
     this.audio.music.resetToCalm();
     this.input.setInputLocked(this.orientationPaused);
     this.hud.setGameplayVisible(true);
     this.touchControls.setGameplayVisible(true);
+    const wtNote = wt > 1 ? ` • WT ${formatRomanWorldTier(wt)}` : '';
     this.events.emit('hud:toast', {
-      message: `Permainan dilanjutkan (${snap.activeDNAIds.length}/5 DNA • PWR ${this.mutations.getPowerScore()})`,
+      message: `Permainan dilanjutkan (${snap.activeDNAIds.length}/5 DNA • PWR ${this.mutations.getPowerScore()}${wtNote})`,
       accentColor: '#5eead4',
+    });
+  }
+
+  private openVictoryScreen(): void {
+    this.mode = 'victory';
+    this.timeScale = 1.0;
+    this.victorySlowMoTimer = 0;
+    this.input.setInputLocked(true);
+    this.touchControls.setGameplayVisible(false);
+    this.audio.setBgmDucked(true);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+
+    this.victoryModal.show({
+      playerName: this.playerName,
+      worldTier: this.infamy.getWorldTier(),
+      powerScore: this.mutations.getPowerScore(),
+      survivalTime: this.survivalTime,
+      killsCount: this.killsCount,
+      apexKills: this.apexKills,
+      rivalKills: this.infamy.getRivalKills(),
+      dnaIds: this.mutations.getActiveDNA().map((d) => d.id),
+      apexIds: this.mutations.getApexDNAIds(),
+      activeSynergies: [...this.mutations.getActiveSynergies()],
+      codexPercent: this.codex.getCompletionPercent(),
+    });
+  }
+
+  private formatLeaderboardPlayerName(): string {
+    const wt = this.infamy.getWorldTier();
+    const cleanBase = sanitizePlayerName(this.playerName);
+    if (wt <= 1) return cleanBase;
+    const tag = ` [WT${wt}]`;
+    if (cleanBase.length + tag.length <= 24) {
+      return `${cleanBase}${tag}`;
+    }
+    return `${cleanBase.slice(0, Math.max(1, 24 - tag.length))}${tag}`;
+  }
+
+  private async handleClaimVictory(): Promise<SubmitRunResult> {
+    this.saveManager.clear();
+    const sessionId =
+      this.currentRunSessionId || `vic_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    return this.leaderboard.submitRun({
+      playerName: this.formatLeaderboardPlayerName(),
+      powerScore: this.mutations.getPowerScore(),
+      survivalTime: this.survivalTime,
+      killsCount: this.killsCount,
+      apexKills: this.apexKills,
+      dnaIds: this.mutations.getActiveDNA().map((d) => d.id),
+      sessionId,
+    });
+  }
+
+  private handleEnterNextWorldTier(heirloomId: import('../data/animals').AnimalId | null): void {
+    const nextWt = this.infamy.advanceWorldTier();
+    this.mutations.enterNextWorldTier(heirloomId, nextWt);
+    this.combat.setXpMultiplier(this.infamy.getScoreMultiplier());
+    this.combat.resetForNewRun();
+
+    this.player.restoreState(0, 0, this.player.maxHp, this.player.xp);
+    this.entities.repopulateForWorldTier(nextWt, this.player.position);
+    this.dayNight.setPrimeShowdown(false);
+    this.dayNight.setWorldTier(nextWt);
+    this.cameraRig.snapToTarget(this.player.position);
+
+    this.mode = 'playing';
+    this.timeScale = 1.0;
+    this.audio.setBgmDucked(false);
+    this.audio.setRivalEncounter(false);
+    this.audio.music.resetToCalm();
+    this.input.setInputLocked(this.orientationPaused);
+    this.hud.setGameplayVisible(true);
+    this.touchControls.setGameplayVisible(true);
+
+    if (heirloomId) {
+      this.events.emit('worldTier:advanced', { worldTier: nextWt, heirloomId });
+    }
+    this.saveCurrentRun();
+    this.events.emit('hud:toast', {
+      message: `🔥 WORLD TIER ${formatRomanWorldTier(nextWt)} AKTIF! Skor x${this.infamy.getScoreMultiplier().toFixed(1)} • Musuh lebih tangguh!`,
+      accentColor: '#fbbf24',
     });
   }
 
@@ -649,7 +806,7 @@ export class GameEngine {
     });
 
     const submitResult = await this.leaderboard.submitRun({
-      playerName: this.playerName,
+      playerName: this.formatLeaderboardPlayerName(),
       powerScore,
       survivalTime: this.survivalTime,
       killsCount: this.killsCount,
@@ -697,6 +854,11 @@ export class GameEngine {
       apexKills: this.apexKills,
       powerScore: this.mutations.getPowerScore(),
       timeOfDay: this.dayNight.getTimeOfDay(),
+      worldTier: this.infamy.getWorldTier(),
+      threatLevel: this.infamy.getThreatLevel(),
+      threatPoints: this.infamy.getThreatPoints(),
+      rivalKills: this.infamy.getRivalKills(),
+      mutagenPowerBonus: this.mutations.getMutagenPowerBonus(),
       timestamp: Date.now(),
     });
   }
@@ -719,8 +881,8 @@ export class GameEngine {
       return;
     }
 
-    if (this.mode === 'paused' || this.orientationPaused) {
-      // Freeze gameplay cleanly while paused or while Portrait Rotate Overlay is active
+    if (this.mode === 'paused' || this.mode === 'victory' || this.orientationPaused) {
+      // Freeze gameplay cleanly while paused, on Victory Modal, or while Portrait Rotate Overlay is active
       this.renderer.render(this.scene, this.cameraRig.camera);
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
@@ -756,8 +918,45 @@ export class GameEngine {
     }
 
     if (this.mode === 'playing' && !this.player.isDead) {
+      if (this.victorySlowMoTimer > 0) {
+        this.victorySlowMoTimer -= dt;
+        if (this.victorySlowMoTimer <= 0) {
+          this.openVictoryScreen();
+          return;
+        }
+      }
+
       this.survivalTime += simDt;
       this.hud.setSurvivalTime(this.survivalTime);
+
+      // Evaluate Infamy level -> spawn Rival Chimera (Lv.1..4) or Prime Sovereign (Lv.5)
+      const activeRivalBefore = this.entities.getActiveRival();
+      const nextRivalLv = this.infamy.update(
+        simDt,
+        activeRivalBefore !== null && activeRivalBefore.alive,
+      );
+      if (nextRivalLv !== null && !this.mutations.isPurgeModalOpen()) {
+        const spawned = this.entities.spawnRival(
+          nextRivalLv,
+          this.infamy.getWorldTier(),
+          this.player.position,
+        );
+        this.infamy.markRivalSpawned(nextRivalLv, spawned.isPrime);
+        this.dayNight.setPrimeShowdown(spawned.isPrime);
+        this.events.emit('rival:spawned', {
+          name: spawned.name,
+          title: spawned.title,
+          level: spawned.level,
+          isPrime: spawned.isPrime,
+          dna: spawned.dna,
+        });
+        this.events.emit('hud:toast', {
+          message: spawned.isPrime
+            ? '👑 FINAL SHOWDOWN: PRIME SOVEREIGN CHIMERA muncul di Altar Pusat!'
+            : `⚠ ${spawned.name} muncul memburumu! (Lihat ikon merah di Mini-Map)`,
+          accentColor: spawned.isPrime ? '#fbbf24' : '#ef4444',
+        });
+      }
 
       this.autoSaveAccum += dt;
       if (this.autoSaveAccum >= AUTO_SAVE_INTERVAL_SEC && !this.mutations.isPurgeModalOpen()) {
@@ -792,6 +991,21 @@ export class GameEngine {
         (boss, cx, cz, r) => this.combat.handleBossAoeDetonate(boss, cx, cz, r),
         isNight,
       );
+      this.rivalAI.update(simDt, this.player, {
+        onRivalMeleeStrike: (r, mult) => this.combat.handleRivalMeleeStrike(r, mult),
+        onRivalAoeDetonate: (r, cx, cz, rad, mult, col, kb) =>
+          this.combat.handleRivalAoeDetonate(r, cx, cz, rad, mult, col, kb),
+        onRivalProjectileHitPlayer: (r, dmg, px, pz) =>
+          this.combat.handleRivalProjectileHitPlayer(r, dmg, px, pz),
+        onPrimePhaseTwoRoar: (r) => {
+          this.cameraRig.addTrauma(0.65);
+          this.events.emit('prime:phaseTwo', { name: r.name });
+          this.events.emit('hud:toast', {
+            message: '🔥 PRIME SOVEREIGN — PHASE II: ENRAGED! Waspadai Cataclysm Slam!',
+            accentColor: '#d946ef',
+          });
+        },
+      });
       this.entities.update(simDt, this.player.position, this.cameraRig.camera.quaternion);
       this.vfx.update(
         simDt,
@@ -803,6 +1017,17 @@ export class GameEngine {
       );
       this.world.update(simDt, this.elapsedSeconds);
     }
+
+    const activeRival = this.entities.getActiveRival();
+    const rivalInDuelRange =
+      activeRival !== null &&
+      activeRival.alive &&
+      (activeRival.isPrime ||
+        Math.hypot(
+          activeRival.position.x - this.player.position.x,
+          activeRival.position.z - this.player.position.z,
+        ) <= 48);
+    this.audio.setRivalEncounter(this.mode === 'playing' && rivalInDuelRange);
 
     this.cameraRig.update(dt, this.player.position);
     this.audio.update(
@@ -818,6 +1043,7 @@ export class GameEngine {
     this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
     this.hud.updateBossBar(
       this.mode === 'playing' ? this.entities.findNearbyBoss(this.player.position, 28) : null,
+      this.mode === 'playing' && rivalInDuelRange ? activeRival : null,
     );
     this.hud.updateMinimap(
       dt,
@@ -826,6 +1052,7 @@ export class GameEngine {
       this.entities.getAnimals(),
       this.entities.getOrbs(),
       this.elapsedSeconds,
+      activeRival,
     );
     this.hud.updateFps(rawDt > 0 ? rawDt : dt);
   }

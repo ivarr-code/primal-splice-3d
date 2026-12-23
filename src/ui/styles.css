@@ -3147,3 +3147,329 @@ body,
   font-weight: 700;
   color: rgba(226, 232, 240, 0.86);
 }
+
+/* ==================== Phase 11: Infamy Meter, World Tier, Rival Bar & Victory Modal ==================== */
+.hud-infamy-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.hud-infamy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border-color: rgba(249, 115, 22, 0.35);
+}
+
+.hud-infamy-pill.is-alert {
+  border-color: rgba(239, 68, 68, 0.85);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.32);
+}
+
+.infamy-label {
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fdba74;
+  white-space: nowrap;
+}
+
+.hud-infamy-pill.is-alert .infamy-label {
+  color: #fca5a5;
+}
+
+.infamy-track {
+  width: 58px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.infamy-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f97316, #ef4444);
+  transition: width 0.25s ease;
+}
+
+.hud-wt-pill {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fde047;
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(120, 53, 15, 0.55);
+  white-space: nowrap;
+}
+
+.hud-wt-pill[hidden] {
+  display: none !important;
+}
+
+.boss-dna-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: -1px;
+}
+
+.boss-dna-row[hidden] {
+  display: none !important;
+}
+
+.boss-dna-chip {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1.5px solid #fbbf24;
+  font-size: 8.5px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.hud-boss-bar.is-rival {
+  border-color: rgba(239, 68, 68, 0.85);
+}
+
+.hud-boss-bar.is-prime {
+  border-color: rgba(251, 191, 36, 0.92);
+  box-shadow: 0 0 22px rgba(244, 63, 94, 0.42);
+}
+
+.hud-boss-bar.is-prime .boss-tag {
+  background: linear-gradient(135deg, #f59e0b, #ef4444);
+}
+
+.hud-boss-bar.is-prime .boss-hp-fill {
+  background: linear-gradient(90deg, #dc2626, #f59e0b, #fde047);
+}
+
+/* Victory Modal Overlay */
+.victory-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  background: radial-gradient(circle at center, rgba(45, 16, 26, 0.72) 0%, rgba(7, 10, 18, 0.9) 100%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s ease;
+}
+
+.victory-modal-overlay[hidden] {
+  display: none !important;
+}
+
+.victory-modal-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.victory-modal {
+  width: min(580px, 94dvw);
+  max-height: 88dvh;
+  overflow-y: auto;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1.5px solid rgba(251, 191, 36, 0.72);
+  background: rgba(12, 17, 28, 0.94);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+
+.victory-header {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.victory-eyebrow {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #fbbf24;
+}
+
+.victory-title {
+  font-size: 24px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: 0 3px 16px rgba(251, 191, 36, 0.35);
+}
+
+.victory-wt-badge {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.victory-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.victory-heirloom-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.victory-heirloom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 7px;
+}
+
+.victory-heirloom-card {
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.victory-heirloom-card.is-selected {
+  background: rgba(251, 191, 36, 0.18);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.38);
+  transform: translateY(-2px);
+}
+
+.victory-heirloom-code {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.victory-heirloom-name {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.victory-heirloom-tag {
+  font-size: 9px;
+  font-weight: 900;
+  color: #fbbf24;
+}
+
+.victory-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.victory-btn {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 11px;
+  border: 1.5px solid transparent;
+  font-size: 13px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.1s ease, filter 0.14s ease;
+}
+
+.victory-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.victory-btn--claim {
+  background: linear-gradient(135deg, #f59e0b 0%, #fde047 100%);
+  color: #1f1302;
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.35);
+}
+
+.victory-btn--endless {
+  background: linear-gradient(135deg, #dc2626 0%, #9333ea 100%);
+  color: #ffffff;
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.victory-claimed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.victory-claimed-section[hidden],
+.victory-choices[hidden],
+.victory-heirloom-section[hidden] {
+  display: none !important;
+}
+
+.victory-rank-banner {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: center;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .hud-infamy-pill {
+    padding: 3px 8px;
+    gap: 5px;
+  }
+
+  .infamy-label {
+    font-size: 8.5px;
+  }
+
+  .infamy-track {
+    width: 44px;
+    height: 4px;
+  }
+
+  .victory-modal {
+    max-height: 86dvh;
+    padding: 12px 16px;
+    gap: 8px;
+  }
+
+  .victory-title {
+    font-size: 18px;
+  }
+
+  .victory-btn {
+    padding: 9px 12px;
+    font-size: 12px;
+  }
+}

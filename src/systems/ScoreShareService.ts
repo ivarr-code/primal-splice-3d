@@ -5,6 +5,7 @@ import {
   type AnimalId,
   type SynergyDef,
 } from '../data/animals';
+import { formatRomanWorldTier } from './InfamySystem';
 import { formatSurvivalTime } from './LeaderboardService';
 
 export interface ScoreCardInput {
@@ -19,6 +20,8 @@ export interface ScoreCardInput {
   readonly isNewRecord: boolean;
   readonly rank: number | null;
   readonly codexPercent: number;
+  readonly isVictory?: boolean;
+  readonly worldTier?: number;
 }
 
 function drawRoundedRect(
@@ -93,27 +96,32 @@ export async function generateScoreCardBlob(input: ScoreCardInput): Promise<Blob
   ctx.font = '900 72px Inter, Segoe UI, sans-serif';
   ctx.fillText('PRIMAL SPLICE', W / 2, 186);
 
-  if (input.isNewRecord) {
-    const label =
-      input.rank === 1
+  const hasBanner = Boolean(input.isVictory || input.isNewRecord);
+  if (hasBanner) {
+    const wtRoman = formatRomanWorldTier(input.worldTier ?? 1);
+    const label = input.isVictory
+      ? `👑 APEX VICTOR • WORLD TIER ${wtRoman}`
+      : input.rank === 1
         ? '★ REKOR BARU #1!'
         : input.rank !== null
           ? `★ REKOR BARU! (#${input.rank})`
           : '★ REKOR BARU!';
-    drawRoundedRect(ctx, W / 2 - 190, 212, 380, 54, 27);
-    const badgeGrad = ctx.createLinearGradient(W / 2 - 190, 212, W / 2 + 190, 266);
-    badgeGrad.addColorStop(0, '#f59e0b');
-    badgeGrad.addColorStop(1, '#fbbf24');
+    const badgeW = input.isVictory ? 560 : 380;
+    drawRoundedRect(ctx, W / 2 - badgeW / 2, 210, badgeW, 56, 28);
+    const badgeGrad = ctx.createLinearGradient(W / 2 - badgeW / 2, 210, W / 2 + badgeW / 2, 266);
+    badgeGrad.addColorStop(0, input.isVictory ? '#d97706' : '#f59e0b');
+    badgeGrad.addColorStop(0.5, '#fde047');
+    badgeGrad.addColorStop(1, input.isVictory ? '#f59e0b' : '#fbbf24');
     ctx.fillStyle = badgeGrad;
     ctx.fill();
 
     ctx.fillStyle = '#241302';
-    ctx.font = '900 28px Inter, Segoe UI, sans-serif';
-    ctx.fillText(label, W / 2, 249);
+    ctx.font = '900 27px Inter, Segoe UI, sans-serif';
+    ctx.fillText(label, W / 2, 248);
   }
 
   // 3. Hunter Name & Hero Power Score Card
-  const heroY = input.isNewRecord ? 296 : 244;
+  const heroY = hasBanner ? 296 : 244;
   drawRoundedRect(ctx, 84, heroY, W - 168, 246, 28);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
   ctx.fill();
@@ -315,10 +323,12 @@ export function buildScoreShareText(input: ScoreCardInput): string {
     input.activeSynergies.length > 0
       ? `\n★ Sinergi: ${input.activeSynergies.map((s) => s.name).join(', ')}`
       : '';
-  const recordTag = input.isNewRecord ? ' 🏆 REKOR BARU!' : '';
+  const wtRoman = formatRomanWorldTier(input.worldTier ?? 1);
+  const victoryTag = input.isVictory ? ` 👑 APEX VICTOR (WT ${wtRoman})` : '';
+  const recordTag = !input.isVictory && input.isNewRecord ? ' 🏆 REKOR BARU!' : '';
 
   return (
-    `🧬 PRIMAL SPLICE${recordTag}\n` +
+    `🧬 PRIMAL SPLICE${victoryTag}${recordTag}\n` +
     `Pemburu: ${input.playerName}\n` +
     `⚡ Power Score: ${input.powerScore} PWR\n` +
     `⏱ Bertahan: ${formatSurvivalTime(input.survivalTime)} | 🐾 Buruan: ${input.killsCount} (Boss/Apex: ${input.apexKills})\n` +

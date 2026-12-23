@@ -17,8 +17,10 @@ import {
   ACHIEVEMENTS,
   type CodexManager,
 } from '../systems/CodexManager';
+import { formatRomanWorldTier } from '../systems/InfamySystem';
 
 type CodexTab = 'species' | 'synergies' | 'achievements';
+type CodexSelectionId = AnimalId | 'endgame_rival' | 'endgame_prime';
 
 const SYNERGY_HINTS: Readonly<Record<SynergyId, { hint: string; pair: string }>> = {
   sky_hunter: {
@@ -99,7 +101,7 @@ export class CodexModal {
   private readonly detailEl: HTMLElement;
 
   private activeTab: CodexTab = 'species';
-  private selectedEntityId: AnimalId | null = null;
+  private selectedEntityId: CodexSelectionId | null = null;
   private isOpen = false;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
 
@@ -212,7 +214,7 @@ export class CodexModal {
     this.percentTextEl.textContent = `${stats.percent}% (${stats.totalUnlocked}/${stats.totalPossible})`;
     this.progressFillEl.style.width = `${stats.percent}%`;
 
-    this.tabBtns.species.textContent = `Spesies & Boss (${stats.speciesDiscovered + stats.bossesDiscovered}/${ANIMALS.length + BOSS_ANIMALS.length})`;
+    this.tabBtns.species.textContent = `Spesies & Boss (${stats.speciesDiscovered + stats.bossesDiscovered}/${ANIMALS.length + BOSS_ANIMALS.length + 2})`;
     this.tabBtns.synergies.textContent = `Sinergi (${stats.synergiesUnlocked}/${SYNERGIES.length})`;
     this.tabBtns.achievements.textContent = `Pencapaian (${stats.achievementsUnlocked}/${ACHIEVEMENTS.length})`;
 
@@ -293,6 +295,75 @@ export class CodexModal {
       grid.appendChild(card);
     }
 
+    // Phase 11 Endgame Boss Codex cards: Rival Chimera & Prime Sovereign
+    const endgameEntries: ReadonlyArray<{
+      id: 'endgame_rival' | 'endgame_prime';
+      name: string;
+      code: string;
+      badge: string;
+      accent: string;
+      bg: string;
+      discovered: boolean;
+      defeated: number;
+      lockHint: string;
+    }> = [
+      {
+        id: 'endgame_rival',
+        name: 'Rival Chimera',
+        code: 'RV',
+        badge: 'RIVAL',
+        accent: '#ef4444',
+        bg: '#4c1420',
+        discovered: state.endgame.rivalDiscovered,
+        defeated: state.endgame.rivalDefeated,
+        lockHint: 'Infamy Lv.1–4',
+      },
+      {
+        id: 'endgame_prime',
+        name: 'Prime Sovereign',
+        code: 'PS',
+        badge: 'FINAL',
+        accent: '#fbbf24',
+        bg: '#38101c',
+        discovered: state.endgame.primeDiscovered,
+        defeated: state.endgame.primeDefeated,
+        lockHint: 'Infamy Lv.5 (Altar Pusat)',
+      },
+    ];
+
+    for (const eg of endgameEntries) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `codex-card ${eg.discovered ? 'is-unlocked' : 'is-locked'} ${
+        this.selectedEntityId === eg.id ? 'is-selected' : ''
+      }`;
+      if (eg.discovered) {
+        card.style.borderColor = eg.accent;
+        card.innerHTML = `
+          <div class="codex-card-top">
+            <span class="codex-emblem" style="background:${eg.bg};border-color:${eg.accent}">${eg.code}</span>
+            <span class="codex-tier-badge" style="background:${eg.accent}">${eg.badge}</span>
+          </div>
+          <div class="codex-card-name">${eg.name}</div>
+          <div class="codex-card-sub">Dikalahkan: ${eg.defeated}x</div>
+        `;
+        card.addEventListener('click', () => {
+          this.selectedEntityId = this.selectedEntityId === eg.id ? null : eg.id;
+          this.renderSpeciesTab();
+        });
+      } else {
+        card.innerHTML = `
+          <div class="codex-card-top">
+            <span class="codex-emblem codex-emblem--locked">?</span>
+            <span class="codex-tier-badge codex-tier-badge--locked">${eg.badge}</span>
+          </div>
+          <div class="codex-card-name">???</div>
+          <div class="codex-card-sub">${eg.lockHint}</div>
+        `;
+      }
+      grid.appendChild(card);
+    }
+
     this.bodyEl.appendChild(grid);
     this.renderSelectedDetail(allEntries);
   }
@@ -304,13 +375,42 @@ export class CodexModal {
       return;
     }
 
+    const state = this.codex.getState();
+    if (this.selectedEntityId === 'endgame_rival' || this.selectedEntityId === 'endgame_prime') {
+      const isPrime = this.selectedEntityId === 'endgame_prime';
+      const accent = isPrime ? '#fbbf24' : '#ef4444';
+      const wtRoman = formatRomanWorldTier(state.endgame.highestWorldTier);
+      this.detailEl.style.borderColor = accent;
+      this.detailEl.innerHTML = `
+        <div class="codex-detail-head">
+          <div>
+            <strong class="codex-detail-name">${isPrime ? 'Prime Sovereign Chimera' : 'Rival Chimera (Lv.1–4)'}</strong>
+            <span class="codex-detail-biome">${isPrime ? 'Final Showdown — Infamy Lv.5' : 'Pemburu Apex — Infamy Lv.1–4'}</span>
+          </div>
+          <span class="codex-detail-socket">WT Tertinggi: ${wtRoman}</span>
+        </div>
+        <div class="codex-detail-line">
+          <strong>Wujud:</strong> ${
+            isPrime
+              ? '5 DNA Apex ikonik (Singa, Elang, Gorila, Kalajengking, Badak) dengan 2 fase pertempuran.'
+              : 'Kombinasi 3–5 DNA modular acak dengan postur dinamis & skill aktif ber-telegraph.'
+          }
+        </div>
+        <div class="codex-detail-stats">
+          <span>Total Dikalahkan: <strong>${isPrime ? state.endgame.primeDefeated : state.endgame.rivalDefeated}</strong></span>
+          <span>Hadiah: <strong>${isPrime ? 'Victory & Endless Loop World Tier' : 'Mutagen Core + Apex DNA Orb'}</strong></span>
+        </div>
+      `;
+      this.detailEl.classList.add('is-visible');
+      return;
+    }
+
     const animal = allEntries.find((a) => a.id === this.selectedEntityId);
     if (!animal) {
       this.detailEl.classList.remove('is-visible');
       return;
     }
 
-    const state = this.codex.getState();
     const isBoss = Boolean(animal.isBoss);
     const spRec = !isBoss ? state.species[animal.id as SpeciesId] : null;
     const bossRec = isBoss ? state.bosses[animal.id as BossId] : null;

@@ -72,6 +72,12 @@ export class AudioSystem {
         this.music.setNightMode(isNight);
       }),
       this.events.on('codex:unlock', ({ kind }) => this.playCodexUnlockChime(kind === 'achievement')),
+      this.events.on('rival:spawned', ({ isPrime }) => this.playRivalSpawnHorn(isPrime)),
+      this.events.on('rival:defeated', ({ isPrime }) => {
+        if (isPrime) this.playPrimeVictoryFanfare();
+        else this.playBossVictoryFanfare();
+      }),
+      this.events.on('prime:phaseTwo', () => this.playRivalSpawnHorn(true)),
       this.events.on('animal:voice', (req) => {
         if (!this.muted) {
           this.animalVoices.playVoice(req);
@@ -453,6 +459,25 @@ export class AudioSystem {
     if (aoeType === 'venom_nova') {
       this.playTone('sawtooth', 420, 145, 0.3, 0.16, 0.03);
     }
+  }
+
+  private playRivalSpawnHorn(isPrime: boolean): void {
+    if (!this.canPlay()) return;
+    // Deep dramatic hunting horn + ominous sub-bass impact
+    const base = isPrime ? 92 : 116;
+    this.playTone('sawtooth', base, base * 0.88, isPrime ? 0.9 : 0.6, 0.28, 0);
+    this.playTone('sine', base * 0.5, base * 0.42, isPrime ? 0.95 : 0.62, 0.38, 0);
+    this.playTone('triangle', base * 1.5, base * 1.48, 0.55, 0.18, 0.14);
+    this.playNoiseBurst(0.35, 900, 220, 0.22, 'lowpass');
+  }
+
+  private playPrimeVictoryFanfare(): void {
+    if (!this.canPlay()) return;
+    const notes = [392.0, 493.88, 587.33, 783.99, 987.77, 1174.66];
+    for (let i = 0; i < notes.length; i++) {
+      this.playTone('triangle', notes[i], notes[i] * 1.004, 0.52, 0.24, i * 0.09);
+    }
+    this.playTone('sine', 196.0, 293.66, 0.95, 0.28, 0.08);
   }
 
   private playBossVictoryFanfare(): void {

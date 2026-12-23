@@ -13,6 +13,7 @@ import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
 import type { CameraRig } from './CameraRig';
 import { ChimeraRigBuilder } from './ChimeraRigBuilder';
+import { getWorldTierScoreMultiplier } from './InfamySystem';
 import type { MutationAttackStyle } from './VfxSystem';
 
 export const MAX_DNA_SLOTS = 5;
@@ -46,6 +47,8 @@ export class MutationSystem {
 
   private pendingIncoming: AnimalData | null = null;
   private pendingIncomingIsApex = false;
+  private worldTier = 1;
+  private mutagenPowerBonus = 0;
   private currentEval: MutationEvaluation;
 
   constructor(
@@ -79,6 +82,54 @@ export class MutationSystem {
 
   getPowerScore(): number {
     return this.currentEval.powerScore;
+  }
+
+  getMutagenPowerBonus(): number {
+    return this.mutagenPowerBonus;
+  }
+
+  setWorldTierAndMutagen(worldTier: number, mutagenPowerBonus: number): void {
+    this.worldTier = Math.max(1, Math.floor(worldTier));
+    this.mutagenPowerBonus = Math.max(0, Math.round(mutagenPowerBonus));
+    this.rebuildAndBroadcast(false, null);
+  }
+
+  addMutagenPowerBonus(delta: number): void {
+    if (delta <= 0) return;
+    this.mutagenPowerBonus += Math.round(delta);
+    this.currentEval = this.evaluateDnaList(this.activeDNA, this.apexIds);
+    this.events.emit('mutation:changed', {
+      activeDNA: [...this.activeDNA],
+      stats: this.currentEval.stats,
+      activeSynergies: this.currentEval.synergies,
+      powerScore: this.currentEval.powerScore,
+      visualScale: this.currentEval.visualScale,
+      cameraScale: this.currentEval.cameraScale,
+      skillSlots: this.currentEval.skillSlots,
+    });
+  }
+
+  /** Ascends to the next Endless Loop World Tier, preserving 1 Heirloom DNA locked as Apex! */
+  enterNextWorldTier(heirloomId: AnimalId | null, nextWorldTier: number): void {
+    if (this.pendingIncoming) {
+      this.pendingIncoming = null;
+      this.pendingIncomingIsApex = false;
+      this.events.emit('engine:timeScaleChanged', { timeScale: 1.0 });
+      this.events.emit('mutation:modalClosed', {});
+    }
+
+    // Bank previous base power bonus slightly so accumulated progression feels rewarding
+    const heirloom = heirloomId ? ANIMAL_BY_ID[heirloomId] : null;
+    this.worldTier = Math.max(1, Math.floor(nextWorldTier));
+    this.activeDNA.length = 0;
+    this.apexIds.clear();
+
+    if (heirloom && !heirloom.isBoss) {
+      this.activeDNA.push(heirloom);
+      this.apexIds.add(heirloom.id);
+    }
+
+    this.rebuildAndBroadcast(true, heirloom ?? null);
   }
 
   getActiveSynergies(): readonly SynergyDef[] {
@@ -204,6 +255,9 @@ export class MutationSystem {
     const finalCrit = Math.min(0.88, critChance + (allStatsMult > 1 ? 0.15 : 0));
 
     powerScore += dnaList.length * 30;
+    const totalPowerScore = Math.round(
+      (powerScore + this.mutagenPowerBonus) * getWorldTierScoreMultiplier(this.worldTier),
+    );
 
     // Pick up to 3 active skills: highest tier first, then Apex, then most recently acquired
     const indexed = dnaList.map((animal, idx) => ({ animal, idx, isApex: apexSet.has(animal.id) }));
@@ -236,7 +290,7 @@ export class MutationSystem {
         lifestealPct,
       },
       synergies: activeSynergies,
-      powerScore,
+      powerScore: totalPowerScore,
       visualScale,
       cameraScale,
       skillSlots,
@@ -335,6 +389,8 @@ export class MutationSystem {
 
     this.activeDNA.length = 0;
     this.apexIds.clear();
+    this.worldTier = 1;
+    this.mutagenPowerBonus = 0;
     this.rebuildAndBroadcast(false, null);
   }
 

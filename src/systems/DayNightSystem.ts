@@ -134,11 +134,18 @@ export class DayNightSystem {
   private timeOfDay = DEFAULT_START_TIME_OF_DAY;
   private currentPhase: DayPhase = 'day';
   private nightIntensity = 0;
+  private primeShowdownActive = false;
+  private primeBlend = 0;
+  private worldTier = 1;
 
   private readonly tmpSky = new THREE.Color();
   private readonly tmpSun = new THREE.Color();
   private readonly tmpHemiSky = new THREE.Color();
   private readonly tmpHemiGround = new THREE.Color();
+  private readonly primeSkyColor = new THREE.Color(0x3a0f1d);
+  private readonly primeSunColor = new THREE.Color(0xff5252);
+  private readonly primeHemiSky = new THREE.Color(0x6e1f33);
+  private readonly wtTintSky = new THREE.Color(0x522546);
   private readonly lightOffset = new THREE.Vector3(28, 46, 22);
 
   private readonly starPoints: THREE.Points;
@@ -209,8 +216,19 @@ export class DayNightSystem {
     return out.copy(this.lightOffset);
   }
 
+  setPrimeShowdown(active: boolean): void {
+    this.primeShowdownActive = active;
+  }
+
+  setWorldTier(worldTier: number): void {
+    this.worldTier = Math.max(1, Math.floor(worldTier));
+    this.applyLighting();
+  }
+
   update(dt: number, playerPos: THREE.Vector3): void {
     this.timeOfDay = (this.timeOfDay + dt / FULL_DAY_SECONDS) % 1;
+    const targetBlend = this.primeShowdownActive ? 1 : 0;
+    this.primeBlend += (targetBlend - this.primeBlend) * (1 - Math.exp(-2.2 * dt));
     this.applyLighting();
     this.checkPhaseChange(false);
 
@@ -260,6 +278,19 @@ export class DayNightSystem {
     this.tmpSun.copy(prev.sun).lerp(next.sun, alpha);
     this.tmpHemiSky.copy(prev.hemiSky).lerp(next.hemiSky, alpha);
     this.tmpHemiGround.copy(prev.hemiGround).lerp(next.hemiGround, alpha);
+
+    // Subtle dramatic atmospheric tint on World Tier II+ Endless Loop
+    if (this.worldTier > 1) {
+      const wtTint = Math.min(0.24, (this.worldTier - 1) * 0.08);
+      this.tmpSky.lerp(this.wtTintSky, wtTint);
+    }
+
+    // Dramatic crimson-obsidian showdown sky during Prime Sovereign final battle!
+    if (this.primeBlend > 0.005) {
+      this.tmpSky.lerp(this.primeSkyColor, this.primeBlend * 0.85);
+      this.tmpSun.lerp(this.primeSunColor, this.primeBlend * 0.72);
+      this.tmpHemiSky.lerp(this.primeHemiSky, this.primeBlend * 0.75);
+    }
 
     const sunInt = prev.sunIntensity + (next.sunIntensity - prev.sunIntensity) * alpha;
     const hemiInt = prev.hemiIntensity + (next.hemiIntensity - prev.hemiIntensity) * alpha;

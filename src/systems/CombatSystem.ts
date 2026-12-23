@@ -5,6 +5,7 @@ import type { Animal, DotKind } from '../entities/Animal';
 import type { DnaOrb } from '../entities/DnaOrb';
 import type { EntityManager } from '../entities/EntityManager';
 import type { Player } from '../entities/Player';
+import type { RivalChimera } from '../entities/RivalChimera';
 import type { CameraRig } from './CameraRig';
 import type { VfxSystem } from './VfxSystem';
 
@@ -38,6 +39,7 @@ export class CombatSystem {
   private activeCharge: ActiveChargeAttack | null = null;
   private hudCooldownSyncAccum = 0;
   private isNightBonusActive = false;
+  private xpMultiplier = 1.0;
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(
@@ -58,6 +60,10 @@ export class CombatSystem {
         this.emitSkillHudState();
       }),
     );
+  }
+
+  setXpMultiplier(mult: number): void {
+    this.xpMultiplier = Math.max(1.0, mult);
   }
 
   consumeHitstop(): number {
@@ -141,7 +147,7 @@ export class CombatSystem {
     const dirX = dist > 1e-4 ? dx / dist : Math.sin(animal.facingYaw);
     const dirZ = dist > 1e-4 ? dz / dist : Math.cos(animal.facingYaw);
 
-    const appliedDamage = this.player.takeDamage(animal.data.attack, dirX, dirZ, 7.5);
+    const appliedDamage = this.player.takeDamage(animal.effectiveAttack, dirX, dirZ, 7.5);
     if (appliedDamage <= 0) return;
 
     this.cameraRig.addTrauma(animal.data.isBoss ? 0.36 : 0.24);
@@ -205,7 +211,7 @@ export class CombatSystem {
         const dirZ = dist > 1e-4 ? dz / dist : 0;
         const mult = aoeType === 'ground_slam' ? 1.45 : 1.25;
         const kb = aoeType === 'ground_slam' ? 14 : 9.5;
-        const rawDamage = Math.round(boss.data.attack * mult);
+        const rawDamage = Math.round(boss.effectiveAttack * mult);
         const applied = this.player.takeDamage(rawDamage, dirX, dirZ, kb);
         if (applied > 0) {
           this.events.emit('combat:damage', {
@@ -249,6 +255,92 @@ export class CombatSystem {
         }
       });
     }
+  }
+
+  /** Called by RivalAISystem when a Rival Chimera or Prime Sovereign strikes the player in melee. */
+  handleRivalMeleeStrike(rival: RivalChimera, damageMult = 1.0): void {
+    if (this.player.isDead || !rival.alive) return;
+    const dx = this.player.position.x - rival.position.x;
+    const dz = this.player.position.z - rival.position.z;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 1e-4 ? dx / dist : Math.sin(rival.facingYaw);
+    const dirZ = dist > 1e-4 ? dz / dist : Math.cos(rival.facingYaw);
+
+    const applied = this.player.takeDamage(Math.round(rival.attack * damageMult), dirX, dirZ, 9.5);
+    if (applied <= 0) return;
+
+    this.cameraRig.addTrauma(rival.isPrime ? 0.44 : 0.3);
+    this.entities.spawnImpactParticles(
+      { x: this.player.position.x, y: this.player.position.y + 1.0, z: this.player.position.z },
+      rival.isPrime ? 0xfbbf24 : 0xef4444,
+      10,
+      5.6,
+    );
+    this.events.emit('combat:damage', {
+      target: 'player',
+      amount: applied,
+      worldPos: { x: this.player.position.x, y: this.player.position.y + 2.0, z: this.player.position.z },
+      kind: 'normal',
+    });
+  }
+
+  /** Called by RivalAISystem when a Rival skill AoE or Prime Sovereign Cataclysm Slam detonates. */
+  handleRivalAoeDetonate(
+    rival: RivalChimera,
+    cx: number,
+    cz: number,
+    radius: number,
+    damageMult: number,
+    color: number,
+    knockback: number,
+  ): void {
+    if (!rival.alive) return;
+    this.events.emit('combat:bossAoe', {
+      bossId: rival.isPrime ? 'prime_sovereign' : `rival_${rival.level}`,
+      aoeType: color === 0xd946ef ? 'venom_nova' : 'ground_slam',
+    });
+    this.entities.spawnImpactParticles({ x: cx, y: rival.position.y + 0.6, z: cz }, color, 24, 8.6);
+    this.vfx.spawnDustRing(cx, rival.position.y, cz, radius * 0.82, color, 22);
+
+    const dist = Math.hypot(this.player.position.x - cx, this.player.position.z - cz);
+    if (dist <= radius + 18) {
+      const prox = 1 - Math.min(1, dist / (radius + 18));
+      this.cameraRig.addTrauma(0.35 + prox * 0.52);
+    }
+
+    if (!this.player.isDead && dist <= radius + this.player.radius) {
+      const dx = this.player.position.x - cx;
+      const dz = this.player.position.z - cz;
+      const dirX = dist > 1e-4 ? dx / dist : 1;
+      const dirZ = dist > 1e-4 ? dz / dist : 0;
+      const applied = this.player.takeDamage(Math.round(rival.attack * damageMult), dirX, dirZ, knockback);
+      if (applied > 0) {
+        this.events.emit('combat:damage', {
+          target: 'player',
+          amount: applied,
+          worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
+          kind: 'normal',
+        });
+      }
+    }
+  }
+
+  handleRivalProjectileHitPlayer(rival: RivalChimera, damage: number, px: number, pz: number): void {
+    if (this.player.isDead) return;
+    const dx = this.player.position.x - px;
+    const dz = this.player.position.z - pz;
+    const d = Math.hypot(dx, dz);
+    const applied = this.player.takeDamage(damage, d > 1e-4 ? dx / d : 0, d > 1e-4 ? dz / d : 0, 5.5);
+    if (applied > 0) {
+      this.cameraRig.addTrauma(0.24);
+      this.events.emit('combat:damage', {
+        target: 'player',
+        amount: applied,
+        worldPos: { x: this.player.position.x, y: this.player.position.y + 2.0, z: this.player.position.z },
+        kind: 'poison',
+      });
+    }
+    void rival;
   }
 
   /** Resets combat cooldowns, charge sweeps, and orb prompts for a fresh run. */
@@ -760,6 +852,23 @@ export class CombatSystem {
     }
 
     this.finalizeDefeatedAnimals(defeated);
+
+    // Also test active Rival Chimera / Prime Sovereign in melee arc
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive) {
+      const dx = rival.position.x - px;
+      const dz = rival.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= range + rival.collisionRadius) {
+        const dirX = dist > 1e-4 ? dx / dist : forwardX;
+        const dirZ = dist > 1e-4 ? dz / dist : forwardZ;
+        if (dist <= 1.6 || dirX * forwardX + dirZ * forwardZ >= halfArcCos) {
+          this.damageRival(rival, baseDamage, dirX, dirZ, knockback, defaultKind, dot, extras);
+          hitCount++;
+        }
+      }
+    }
+
     return hitCount;
   }
 
@@ -794,6 +903,20 @@ export class CombatSystem {
     }
 
     this.finalizeDefeatedAnimals(defeated);
+
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive) {
+      const dx = rival.position.x - centerX;
+      const dz = rival.position.z - centerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= radius + rival.collisionRadius) {
+        const dirX = dist > 1e-4 ? dx / dist : 1;
+        const dirZ = dist > 1e-4 ? dz / dist : 0;
+        this.damageRival(rival, baseDamage, dirX, dirZ, knockback, defaultKind, dot);
+        hitCount++;
+      }
+    }
+
     return hitCount;
   }
 
@@ -829,6 +952,21 @@ export class CombatSystem {
     }
 
     this.finalizeDefeatedAnimals(defeated);
+
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive && !charge.hitIds.has(rival.uid)) {
+      const dx = rival.position.x - px;
+      const dz = rival.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 1.85 + rival.collisionRadius) {
+        charge.hitIds.add(rival.uid);
+        const dirX = dist > 1e-4 ? dx / dist : Math.sin(this.player.facingYaw);
+        const dirZ = dist > 1e-4 ? dz / dist : Math.cos(this.player.facingYaw);
+        const killed = this.damageRival(rival, charge.damage, dirX, dirZ, charge.knockback, 'skill');
+        if (!killed && charge.stunDuration > 0) rival.applyStun(charge.stunDuration);
+        this.hitstopRequested = Math.max(this.hitstopRequested, 0.045);
+      }
+    }
 
     if (charge.remaining <= 0) {
       this.activeCharge = null;
@@ -870,6 +1008,117 @@ export class CombatSystem {
     }
 
     this.finalizeDefeatedAnimals(defeated);
+
+    // Tick Bleed & Poison DoTs on active Rival / Prime Sovereign
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive) {
+      const ticks = rival.updateDots(dt);
+      for (let t = 0; t < ticks.length; t++) {
+        const tick = ticks[t];
+        this.entities.spawnImpactParticles(
+          { x: rival.position.x, y: rival.position.y + 1.2, z: rival.position.z },
+          tick.kind === 'poison' ? 0xc084fc : 0xf87171,
+          5,
+          3.8,
+        );
+        this.events.emit('combat:damage', {
+          target: 'animal',
+          amount: tick.damage,
+          worldPos: { x: rival.position.x, y: rival.position.y + rival.hpBarWorldHeight + 0.15, z: rival.position.z },
+          kind: tick.kind,
+        });
+        if (tick.killed) {
+          this.finalizeDefeatedRival(rival);
+          break;
+        }
+      }
+    }
+  }
+
+  private damageRival(
+    rival: RivalChimera,
+    baseDamage: number,
+    dirX: number,
+    dirZ: number,
+    knockback: number,
+    defaultKind: DamageKind,
+    dot?: { kind: DotKind; damagePerTick: number; duration: number },
+    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
+  ): boolean {
+    const stealthCrit = this.player.consumeStealthCrit();
+    const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
+    const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
+    const scaledBase = Math.round(baseDamage * nightMult);
+    const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
+    const killed = rival.takeDamage(damage, dirX, dirZ, knockback);
+
+    if (this.player.lifestealPct > 0 && damage > 0) {
+      this.player.heal(Math.max(1, Math.round(damage * this.player.lifestealPct)));
+    }
+    if (isCrit) {
+      this.cameraRig.addTrauma(0.28);
+    }
+
+    if (!killed) {
+      if (dot) rival.applyDot(dot.kind, dot.damagePerTick, dot.duration);
+      if (extras?.slowDuration) rival.applySlow(extras.slowDuration);
+      if (extras?.armorShredDuration) rival.applyArmorShred(extras.armorShredDuration);
+    }
+
+    this.entities.spawnImpactParticles(
+      { x: rival.position.x, y: rival.position.y + 1.1, z: rival.position.z },
+      isCrit ? 0xfbbf24 : 0xef4444,
+      killed ? 28 : isCrit ? 12 : 8,
+      killed ? 8.8 : 5.2,
+    );
+
+    this.events.emit('combat:damage', {
+      target: 'animal',
+      amount: damage,
+      worldPos: {
+        x: rival.position.x,
+        y: rival.position.y + rival.hpBarWorldHeight + 0.2,
+        z: rival.position.z,
+      },
+      kind: isCrit ? 'crit' : defaultKind,
+    });
+
+    if (killed) {
+      this.finalizeDefeatedRival(rival);
+    }
+    return killed;
+  }
+
+  private finalizeDefeatedRival(rival: RivalChimera): void {
+    const dropX = rival.position.x;
+    const dropY = rival.position.y;
+    const dropZ = rival.position.z;
+    const name = rival.name;
+    const level = rival.level;
+    const isPrime = rival.isPrime;
+    const mutagenBonus = rival.mutagenPowerBonus;
+    const xpReward = rival.xpReward;
+    const dominant = rival.dominantSpecies;
+
+    this.player.addXp(xpReward);
+    if (!isPrime) {
+      // Mutagen Core reward: +35% HP heal + Apex DNA Orb drop + golden explosion
+      this.player.heal(Math.round(this.player.maxHp * 0.35));
+      this.entities.spawnDnaOrb(dominant, dropX, dropZ, true);
+    }
+
+    this.entities.spawnImpactParticles({ x: dropX, y: dropY + 1.5, z: dropZ }, 0xfbbf24, 32, 9.5);
+    this.entities.spawnImpactParticles({ x: dropX, y: dropY + 1.5, z: dropZ }, 0xef4444, 24, 8.2);
+    this.entities.removeRival();
+
+    this.events.emit('rival:defeated', {
+      name,
+      level,
+      isPrime,
+      mutagenPowerBonus: mutagenBonus,
+      xpReward,
+      worldPos: { x: dropX, y: dropY, z: dropZ },
+    });
   }
 
   private damageAnimal(
@@ -951,9 +1200,10 @@ export class CombatSystem {
       const dropY = animal.position.y;
       const data = animal.data;
 
-      const xpGain = this.isNightBonusActive
+      const baseXp = this.isNightBonusActive
         ? Math.round(data.xpReward * 1.25)
         : data.xpReward;
+      const xpGain = Math.round(baseXp * this.xpMultiplier);
       this.player.addXp(xpGain);
 
       if (data.isBoss && data.dnaSpeciesId) {
@@ -1052,6 +1302,23 @@ export class CombatSystem {
       if (score < bestScore) {
         bestScore = score;
         bestYaw = Math.atan2(dx, dz);
+      }
+    }
+
+    // Soft aim-assist also considers active Rival Chimera / Prime Sovereign!
+    const rival = this.entities.getActiveRival();
+    if (rival && rival.alive) {
+      const dx = rival.position.x - px;
+      const dz = rival.position.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= 0.05 && dist <= maxRange + rival.collisionRadius) {
+        const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
+        if (dot >= AIM_ASSIST_CONE_COS) {
+          const score = dist * (1.25 - dot * 0.5);
+          if (score < bestScore) {
+            bestYaw = Math.atan2(dx, dz);
+          }
+        }
       }
     }
 

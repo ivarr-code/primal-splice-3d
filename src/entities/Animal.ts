@@ -44,6 +44,8 @@ export class Animal {
 
   hp: number;
   readonly maxHp: number;
+  readonly effectiveAttack: number;
+  readonly effectiveSpeed: number;
   alive = true;
 
   facingYaw = 0;
@@ -74,11 +76,21 @@ export class Animal {
   private animPhase: number;
   private readonly hpFillMat: THREE.MeshBasicMaterial;
 
-  constructor(data: AnimalData, spawnX: number, spawnZ: number, assets: AssetFactory) {
+  constructor(
+    data: AnimalData,
+    spawnX: number,
+    spawnZ: number,
+    assets: AssetFactory,
+    hpMult = 1,
+    atkMult = 1,
+    spdMult = 1,
+  ) {
     this.uid = nextAnimalUid++;
     this.data = data;
-    this.maxHp = data.maxHp;
-    this.hp = data.maxHp;
+    this.maxHp = Math.round(data.maxHp * hpMult);
+    this.hp = this.maxHp;
+    this.effectiveAttack = Math.round(data.attack * atkMult);
+    this.effectiveSpeed = data.speed * spdMult;
     this.homePos = { x: spawnX, z: spawnZ };
     this.patrolTargetX = spawnX;
     this.patrolTargetZ = spawnZ;

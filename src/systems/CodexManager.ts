@@ -23,7 +23,10 @@ export type AchievementId =
   | 'night_hunter'
   | 'boss_slayer'
   | 'apex_evolution'
-  | 'genetics_collector';
+  | 'genetics_collector'
+  | 'rival_hunter'
+  | 'island_sovereign'
+  | 'beyond_limits';
 
 export interface AchievementDef {
   readonly id: AchievementId;
@@ -87,6 +90,24 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     description: 'Buka seluruh 20 spesies playable di DNA Codex.',
     icon: '📖',
   },
+  {
+    id: 'rival_hunter',
+    title: 'Pemburu Rival',
+    description: 'Kalahkan minimal 1 Rival Chimera yang memburumu.',
+    icon: '⚔️',
+  },
+  {
+    id: 'island_sovereign',
+    title: 'Penguasa Pulau',
+    description: 'Kalahkan Prime Sovereign Chimera dan raih Victory.',
+    icon: '👑',
+  },
+  {
+    id: 'beyond_limits',
+    title: 'Melampaui Batas',
+    description: 'Masuki Endless Loop World Tier II atau lebih tinggi.',
+    icon: '🔥',
+  },
 ] as const;
 
 export interface SpeciesCodexRecord {
@@ -106,12 +127,21 @@ export interface UnlockRecord {
   unlockedAt?: string;
 }
 
+export interface EndgameCodexRecord {
+  rivalDiscovered: boolean;
+  rivalDefeated: number;
+  primeDiscovered: boolean;
+  primeDefeated: number;
+  highestWorldTier: number;
+}
+
 export interface CodexState {
   version: 1;
   species: Record<SpeciesId, SpeciesCodexRecord>;
   bosses: Record<BossId, BossCodexRecord>;
   synergies: Record<SynergyId, UnlockRecord>;
   achievements: Record<AchievementId, UnlockRecord>;
+  endgame: EndgameCodexRecord;
 }
 
 function createEmptyCodexState(): CodexState {
@@ -149,6 +179,13 @@ function createEmptyCodexState(): CodexState {
     bosses,
     synergies,
     achievements,
+    endgame: {
+      rivalDiscovered: false,
+      rivalDefeated: 0,
+      primeDiscovered: false,
+      primeDefeated: 0,
+      highestWorldTier: 1,
+    },
   };
 }
 
@@ -183,6 +220,18 @@ export class CodexManager {
       this.events.on('mutation:changed', ({ activeDNA, activeSynergies, stats }) => {
         this.recordMutationState(activeDNA, activeSynergies, stats.posture);
       }),
+      this.events.on('rival:defeated', ({ isPrime }) => {
+        this.recordEndgameDefeat(isPrime);
+      }),
+      this.events.on('worldTier:advanced', ({ worldTier }) => {
+        if (worldTier > this.state.endgame.highestWorldTier) {
+          this.state.endgame.highestWorldTier = worldTier;
+          this.saveAndBroadcast();
+        }
+        if (worldTier >= 2) {
+          this.tryUnlockAchievement('beyond_limits');
+        }
+      }),
     );
   }
 
@@ -212,6 +261,8 @@ export class CodexManager {
     for (const b of BOSS_ANIMALS) {
       if (this.state.bosses[b.id as BossId]?.discovered) bossesDiscovered++;
     }
+    if (this.state.endgame.rivalDiscovered) bossesDiscovered++;
+    if (this.state.endgame.primeDiscovered) bossesDiscovered++;
 
     let synergiesUnlocked = 0;
     for (const s of SYNERGIES) {
@@ -224,7 +275,7 @@ export class CodexManager {
     }
 
     const totalPossible =
-      ANIMALS.length + BOSS_ANIMALS.length + SYNERGIES.length + ACHIEVEMENTS.length;
+      ANIMALS.length + BOSS_ANIMALS.length + 2 + SYNERGIES.length + ACHIEVEMENTS.length;
     const totalUnlocked =
       speciesDiscovered + bossesDiscovered + synergiesUnlocked + achievementsUnlocked;
     const percent = Math.round((totalUnlocked / Math.max(1, totalPossible)) * 100);
@@ -366,6 +417,36 @@ export class CodexManager {
     }
   }
 
+  private recordEndgameDefeat(isPrime: boolean): void {
+    if (isPrime) {
+      this.state.endgame.primeDefeated += 1;
+      if (!this.state.endgame.primeDiscovered) {
+        this.state.endgame.primeDiscovered = true;
+        this.events.emit('codex:unlock', {
+          kind: 'boss',
+          title: 'Codex Terbuka: Prime Sovereign',
+          subtitle: 'True Final Boss Pulau telah ditaklukkan!',
+          accentColor: '#fbbf24',
+        });
+      }
+      this.saveAndBroadcast();
+      this.tryUnlockAchievement('island_sovereign');
+    } else {
+      this.state.endgame.rivalDefeated += 1;
+      if (!this.state.endgame.rivalDiscovered) {
+        this.state.endgame.rivalDiscovered = true;
+        this.events.emit('codex:unlock', {
+          kind: 'boss',
+          title: 'Codex Terbuka: Rival Chimera',
+          subtitle: 'Pemburu chimera Apex tercatat di Codex!',
+          accentColor: '#ef4444',
+        });
+      }
+      this.saveAndBroadcast();
+      this.tryUnlockAchievement('rival_hunter');
+    }
+  }
+
   private tryUnlockAchievement(id: AchievementId): void {
     const rec = this.state.achievements[id];
     if (!rec || rec.unlocked) return;
@@ -456,6 +537,17 @@ export class CodexManager {
             };
           }
         }
+      }
+
+      if (parsed.endgame && typeof parsed.endgame === 'object') {
+        const eg = parsed.endgame as Partial<EndgameCodexRecord>;
+        base.endgame = {
+          rivalDiscovered: Boolean(eg.rivalDiscovered),
+          rivalDefeated: Math.max(0, Math.floor(Number(eg.rivalDefeated) || 0)),
+          primeDiscovered: Boolean(eg.primeDiscovered),
+          primeDefeated: Math.max(0, Math.floor(Number(eg.primeDefeated) || 0)),
+          highestWorldTier: Math.max(1, Math.floor(Number(eg.highestWorldTier) || 1)),
+        };
       }
     } catch {
       return base;

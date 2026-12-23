@@ -107,9 +107,9 @@ export class AnimalAISystem {
       const toHomeZ = animal.homePos.z - az;
       const distFromHome = Math.hypot(toHomeX, toHomeZ);
 
-      const { behavior, detectRadius: baseDetectRadius, attackRange, speed: baseSpeed, collisionRadius } =
+      const { behavior, detectRadius: baseDetectRadius, attackRange, collisionRadius } =
         animal.data;
-      const speed = animal.slowTimer > 0 ? baseSpeed * 0.55 : baseSpeed;
+      const speed = animal.slowTimer > 0 ? animal.effectiveSpeed * 0.55 : animal.effectiveSpeed;
       // Predators gain +20% detection radius at night (risk vs +25% night XP reward)
       const detectRadius =
         isNight && behavior === 'aggressive' ? baseDetectRadius * 1.2 : baseDetectRadius;
