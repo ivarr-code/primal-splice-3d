@@ -87,15 +87,15 @@ export class GameEngine {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
-  private readonly isAndroidDevice: boolean;
+  private readonly isMobileDevice: boolean;
   private readonly sunOffset = new THREE.Vector3(38, 60, 30);
   private readonly shadowWorldUp = new THREE.Vector3(0, 1, 0);
   private readonly shadowFwd = new THREE.Vector3();
   private readonly shadowRight = new THREE.Vector3();
   private readonly shadowUp = new THREE.Vector3();
   private readonly shadowSnappedTarget = new THREE.Vector3();
-  private shadowMapResolution = 2048;
-  private readonly shadowFrustumExtent = 52;
+  private shadowMapResolution = 1024;
+  private readonly shadowFrustumExtent: number;
   private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
   private readonly cameraLookBuffer: CameraLookDelta = { yaw: 0, pitch: 0 };
 
@@ -104,6 +104,9 @@ export class GameEngine {
   private elapsedSeconds = 0;
   private hitstopTimer = 0;
   private timeScale = 1.0;
+  private readonly perfDebugEnabled: boolean;
+  private perfLogAccum = 0;
+  private perfFpsFrames = 0;
 
   private mode: GameMode = 'menu';
   private orientationPaused = false;
@@ -133,15 +136,21 @@ export class GameEngine {
     this.scene.background = new THREE.Color(skyColor);
     this.scene.fog = new THREE.FogExp2(skyColor, 0.0028);
 
-    this.isAndroidDevice = /Android/i.test(navigator.userAgent);
+    this.isMobileDevice =
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+      window.matchMedia('(pointer: coarse)').matches;
+    this.shadowFrustumExtent = this.isMobileDevice ? 36 : 52;
+    this.shadowMapResolution = this.isMobileDevice ? 1024 : 2048;
+    this.perfDebugEnabled = new URLSearchParams(window.location.search).get('perf') === '1';
 
-    // Optimized PBR renderer with ACES Filmic tone mapping & sRGB output
+    // Optimized PBR renderer: disable heavy MSAA on mobile GPUs for steady 60 FPS on iOS & Android
     this.renderer = new THREE.WebGLRenderer({
       canvas: targets.canvas,
-      antialias: true,
+      antialias: !this.isMobileDevice,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobileDevice ? 1.25 : 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -560,11 +569,10 @@ export class GameEngine {
   private getTargetDpr(mode: GraphicsMode): number {
     const rawDpr = window.devicePixelRatio || 1;
     if (mode === 'high') {
-      return Math.min(rawDpr, 1.75);
+      return Math.min(rawDpr, this.isMobileDevice ? 1.5 : 1.75);
     }
     if (mode === 'normal') {
-      const cap = this.isAndroidDevice ? 1.35 : 1.5;
-      return Math.min(rawDpr, cap);
+      return Math.min(rawDpr, this.isMobileDevice ? 1.25 : 1.5);
     }
     return 1.0;
   }
@@ -1084,16 +1092,48 @@ export class GameEngine {
       // Live orbiting 3D island background
       this.elapsedSeconds += dt;
       this.world.update(dt, this.elapsedSeconds);
-      this.entities.update(dt, this.player.position, this.cameraRig.camera.quaternion);
+      this.entities.update(
+        dt,
+        this.player.position,
+        this.cameraRig.camera.quaternion,
+        this.currentSettings.graphicsMode !== 'low',
+        this.isMobileDevice,
+      );
       this.cameraRig.updateMenuOrbit(dt);
       this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
+    if (this.perfDebugEnabled) {
+      this.perfFpsFrames++;
+      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
+      if (this.perfLogAccum >= 2.0) {
+        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
+        const info = this.renderer.info.render;
+        console.info(
+          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
+        );
+        this.perfLogAccum = 0;
+        this.perfFpsFrames = 0;
+      }
+    }
       return;
     }
 
     if (this.mode === 'paused' || this.mode === 'victory' || this.orientationPaused) {
       // Freeze gameplay cleanly while paused, on Victory Modal, or while Portrait Rotate Overlay is active
       this.renderer.render(this.scene, this.cameraRig.camera);
+    if (this.perfDebugEnabled) {
+      this.perfFpsFrames++;
+      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
+      if (this.perfLogAccum >= 2.0) {
+        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
+        const info = this.renderer.info.render;
+        console.info(
+          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
+        );
+        this.perfLogAccum = 0;
+        this.perfFpsFrames = 0;
+      }
+    }
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
     }
@@ -1104,6 +1144,19 @@ export class GameEngine {
       this.entities.updateParticlesOnly(dt);
       this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
+    if (this.perfDebugEnabled) {
+      this.perfFpsFrames++;
+      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
+      if (this.perfLogAccum >= 2.0) {
+        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
+        const info = this.renderer.info.render;
+        console.info(
+          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
+        );
+        this.perfLogAccum = 0;
+        this.perfFpsFrames = 0;
+      }
+    }
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
     }
@@ -1238,7 +1291,13 @@ export class GameEngine {
           });
         },
       });
-      this.entities.update(simDt, this.player.position, this.cameraRig.camera.quaternion);
+      this.entities.update(
+        simDt,
+        this.player.position,
+        this.cameraRig.camera.quaternion,
+        this.currentSettings.graphicsMode !== 'low',
+        this.isMobileDevice,
+      );
       this.vfx.update(
         simDt,
         this.player.position,
@@ -1277,6 +1336,19 @@ export class GameEngine {
     this.updateShadowCameraFollow();
 
     this.renderer.render(this.scene, this.cameraRig.camera);
+    if (this.perfDebugEnabled) {
+      this.perfFpsFrames++;
+      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
+      if (this.perfLogAccum >= 2.0) {
+        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
+        const info = this.renderer.info.render;
+        console.info(
+          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
+        );
+        this.perfLogAccum = 0;
+        this.perfFpsFrames = 0;
+      }
+    }
     this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
     this.hud.updateBossBar(
       this.mode === 'playing' ? this.entities.findNearbyBoss(this.player.position, 28) : null,

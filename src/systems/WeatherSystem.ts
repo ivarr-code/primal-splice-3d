@@ -4,8 +4,8 @@ import type { EventBus, GraphicsMode, WeatherState } from '../core/EventBus';
 import type { EntityManager } from '../entities/EntityManager';
 import { getHeight } from '../world/TerrainHeight';
 
-const MAX_WEATHER_PARTICLES = 520;
-const VOLUME_HALF_XZ = 20;
+const MAX_WEATHER_PARTICLES = 450;
+const VOLUME_HALF_XZ = 24;
 const VOLUME_HEIGHT = 22;
 const LIGHTNING_TELEGRAPH_SEC = 1.1;
 const LIGHTNING_RADIUS = 4.2;
@@ -32,7 +32,7 @@ export class WeatherSystem {
   private inSnowBiome = false;
   private lastEmittedInSnow = false;
 
-  private activeParticleCap = 280;
+  private activeParticleCap = 160;
   private fogMultCur = 1.0;
   private sunDimCur = 1.0;
   private wetnessCur = 0.0;
@@ -114,9 +114,9 @@ export class WeatherSystem {
     return this.weather === 'fog';
   }
 
-  /** Adapts pooled particle density so Android maintains silky 60 FPS during storms. */
+  /** Adapts pooled particle density so iOS & Android maintain steady 60 FPS during storms. */
   setGraphicsMode(mode: GraphicsMode): void {
-    this.activeParticleCap = mode === 'high' ? 520 : mode === 'normal' ? 280 : 120;
+    this.activeParticleCap = mode === 'high' ? 450 : mode === 'normal' ? 160 : 70;
   }
 
   /** Used by Daily Challenge "Badai Petir Ekstrem" modifier. */
@@ -217,15 +217,19 @@ export class WeatherSystem {
       }
     }
 
-    // 5. Update pooled rain / blizzard / light snow particles around player
+    // 5. Update pooled rain / blizzard / light snow particles around player (zero allocations!)
     const showSnowFlurries = this.inSnowBiome;
     const isStorm = this.weather === 'storm';
     const wantParticles = isStorm || showSnowFlurries;
 
     if (!wantParticles) {
-      this.mat.opacity += (0 - this.mat.opacity) * (1 - Math.exp(-3.5 * dt));
-      if (this.mat.opacity < 0.01) {
-        this.points.visible = false;
+      if (this.points.visible) {
+        this.mat.opacity += (0 - this.mat.opacity) * (1 - Math.exp(-4.0 * dt));
+        if (this.mat.opacity < 0.015) {
+          this.mat.opacity = 0;
+          this.points.visible = false;
+          this.geo.setDrawRange(0, 0);
+        }
       }
       return;
     }
@@ -233,7 +237,7 @@ export class WeatherSystem {
     this.points.visible = true;
     const targetCount = isStorm
       ? this.activeParticleCap
-      : Math.max(40, Math.round(this.activeParticleCap * 0.38));
+      : Math.max(28, Math.round(this.activeParticleCap * 0.35));
     this.geo.setDrawRange(0, targetCount);
 
     const isSnowParticle = showSnowFlurries;

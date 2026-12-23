@@ -106,6 +106,22 @@ export class AnimalAISystem {
       const toPlayerZ = pz - az;
       const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
 
+      // Distance-based AI throttling (~4 Hz) for distant unprovoked patrolling non-boss animals
+      let stepDt = dt;
+      const isDistantPatrol =
+        distToPlayer > 85 &&
+        !animal.provoked &&
+        animal.aiState === 'patrol' &&
+        !animal.data.isBoss;
+      if (isDistantPatrol) {
+        animal.aiThrottleAccum += dt;
+        if (animal.aiThrottleAccum < 0.25) {
+          continue;
+        }
+        stepDt = animal.aiThrottleAccum;
+        animal.aiThrottleAccum = 0;
+      }
+
       const toHomeX = animal.homePos.x - ax;
       const toHomeZ = animal.homePos.z - az;
       const distFromHome = Math.hypot(toHomeX, toHomeZ);
@@ -275,7 +291,7 @@ export class AnimalAISystem {
           const targetDist = Math.hypot(toTargetX, toTargetZ);
 
           if (targetDist < 1.2) {
-            animal.patrolWaitTimer -= dt;
+            animal.patrolWaitTimer -= stepDt;
             if (animal.patrolWaitTimer <= 0) {
               this.pickNextPatrolTarget(animal);
             }
@@ -408,28 +424,30 @@ export class AnimalAISystem {
         }
       }
 
-      // Soft separation force from neighboring animals so herds/packs don't stack
+      // Soft separation force from neighboring animals (skipped for distant culled herds > 85u)
       let sepX = 0;
       let sepZ = 0;
-      for (let j = 0; j < count; j++) {
-        if (i === j) continue;
-        const other = animals[j];
-        if (!other.alive) continue;
+      if (distToPlayer <= 85) {
+        for (let j = 0; j < count; j++) {
+          if (i === j) continue;
+          const other = animals[j];
+          if (!other.alive) continue;
 
-        const dx = ax - other.position.x;
-        const dz = az - other.position.z;
-        const minSep = collisionRadius + other.data.collisionRadius + 0.85;
-        const distSq = dx * dx + dz * dz;
-        if (distSq > 1e-5 && distSq < minSep * minSep) {
-          const dist = Math.sqrt(distSq);
-          const strength = (minSep - dist) / minSep;
-          sepX += (dx / dist) * strength * 4.5;
-          sepZ += (dz / dist) * strength * 4.5;
+          const dx = ax - other.position.x;
+          const dz = az - other.position.z;
+          const minSep = collisionRadius + other.data.collisionRadius + 0.85;
+          const distSq = dx * dx + dz * dz;
+          if (distSq > 1e-5 && distSq < minSep * minSep) {
+            const dist = Math.sqrt(distSq);
+            const strength = (minSep - dist) / minSep;
+            sepX += (dx / dist) * strength * 4.5;
+            sepZ += (dz / dist) * strength * 4.5;
+          }
         }
       }
 
       // Apply knockback decay
-      const kbDecay = Math.exp(-9.5 * dt);
+      const kbDecay = Math.exp(-9.5 * stepDt);
       const vx = moveX * desiredSpeed + sepX + animal.knockbackVel.x;
       const vz = moveZ * desiredSpeed + sepZ + animal.knockbackVel.y;
       animal.knockbackVel.multiplyScalar(kbDecay);
@@ -437,8 +455,8 @@ export class AnimalAISystem {
         animal.knockbackVel.set(0, 0);
       }
 
-      const nextX = ax + vx * dt;
-      const nextZ = az + vz * dt;
+      const nextX = ax + vx * stepDt;
+      const nextZ = az + vz * stepDt;
 
       // Resolve prop collisions and island boundary (eagles still respect island bounds & tall props)
       this.collisions.resolveCircle(nextX, nextZ, collisionRadius, this.resolvedPos);
@@ -449,12 +467,12 @@ export class AnimalAISystem {
       animal.position.z = this.resolvedPos.z;
       animal.position.y = getHeight(animal.position.x, animal.position.z) + animal.data.hoverHeight;
 
-      animal.currentSpeed = dt > 0 ? Math.hypot(stepDx, stepDz) / dt : 0;
+      animal.currentSpeed = stepDt > 0 ? Math.hypot(stepDx, stepDz) / stepDt : 0;
 
       // Smooth yaw orientation toward movement direction when actively moving
       if (desiredSpeed > 0.2 && (moveX !== 0 || moveZ !== 0)) {
         const targetYaw = Math.atan2(moveX, moveZ);
-        animal.facingYaw = lerpAngle(animal.facingYaw, targetYaw, 1 - Math.exp(-9 * dt));
+        animal.facingYaw = lerpAngle(animal.facingYaw, targetYaw, 1 - Math.exp(-9 * stepDt));
       }
     }
   }

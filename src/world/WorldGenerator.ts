@@ -166,9 +166,9 @@ export class WorldGenerator {
       this.oceanState.normalTex.offset.y = (-elapsed * 0.014) % 1;
     }
 
-    // Throttle vertex wave undulation to ~28 Hz for silky motion with minimal CPU overhead
+    // Throttle vertex wave undulation to ~15 Hz (scrolling normal map already provides 60 FPS glints)
     this.waterTick += dt;
-    if (this.waterTick < 1 / 28) return;
+    if (this.waterTick < 1 / 15) return;
     this.waterTick = 0;
 
     if (this.oceanState) {
@@ -184,7 +184,6 @@ export class WorldGenerator {
         posAttr.setY(i, baseY[i] + wave);
       }
       posAttr.needsUpdate = true;
-      mesh.geometry.computeVertexNormals();
     }
 
     if (this.freshWaterState) {
@@ -211,6 +210,8 @@ export class WorldGenerator {
     for (const m of this.disposableMaterials) {
       if (m instanceof THREE.MeshStandardMaterial) {
         texFactory.unregisterMaterial(m);
+      } else if (m instanceof THREE.SpriteMaterial && m.map) {
+        m.map.dispose();
       }
       m.dispose();
     }
@@ -219,7 +220,7 @@ export class WorldGenerator {
   }
 
   private buildTerrainMesh(): THREE.Mesh {
-    const gridResolution = 232;
+    const gridResolution = 168;
     const diameter = ISLAND_MESH_RADIUS * 2;
     const step = diameter / gridResolution;
 
@@ -729,14 +730,39 @@ export class WorldGenerator {
     });
     this.disposableMaterials.push(emberMat, flameMat, innerFlameMat, ringGlowMat);
 
-    const rockGeo = new THREE.SphereGeometry(0.32, 8, 6);
-    const logGeo = new THREE.CylinderGeometry(0.11, 0.13, 1.55, 7);
-    const emberGeo = new THREE.SphereGeometry(0.46, 10, 8);
-    const flameGeo = new THREE.ConeGeometry(0.54, 1.65, 8);
-    const innerFlameGeo = new THREE.ConeGeometry(0.32, 1.15, 7);
-    const auraGeo = new THREE.RingGeometry(0.8, 4.6, 20);
+    const rockGeo = new THREE.SphereGeometry(0.32, 6, 5);
+    const logGeo = new THREE.CylinderGeometry(0.11, 0.13, 1.55, 6);
+    const emberGeo = new THREE.SphereGeometry(0.46, 7, 5);
+    const flameGeo = new THREE.ConeGeometry(0.54, 1.65, 6);
+    const innerFlameGeo = new THREE.ConeGeometry(0.32, 1.15, 6);
+    const auraGeo = new THREE.RingGeometry(0.8, 4.6, 16);
     auraGeo.rotateX(-Math.PI / 2);
     this.disposableGeometries.push(rockGeo, logGeo, emberGeo, flameGeo, innerFlameGeo, auraGeo);
+
+    // Lightweight additive warm halo sprite replaces expensive PointLights (0 PBR shader light cost!)
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 64;
+    haloCanvas.height = 64;
+    const hctx = haloCanvas.getContext('2d');
+    if (hctx) {
+      const grad = hctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+      grad.addColorStop(0, 'rgba(255, 224, 130, 0.92)');
+      grad.addColorStop(0.35, 'rgba(255, 138, 45, 0.52)');
+      grad.addColorStop(1, 'rgba(255, 80, 10, 0)');
+      hctx.fillStyle = grad;
+      hctx.fillRect(0, 0, 64, 64);
+    }
+    const haloTex = new THREE.CanvasTexture(haloCanvas);
+    const haloMat = new THREE.SpriteMaterial({
+      map: haloTex,
+      color: 0xffa857,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.disposableMaterials.push(haloMat);
 
     for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
       const cf = SNOW_CAMPFIRES[i];
@@ -749,7 +775,7 @@ export class WorldGenerator {
         const stone = new THREE.Mesh(rockGeo, stoneMat);
         stone.position.set(Math.cos(a) * 0.95, 0.16, Math.sin(a) * 0.95);
         stone.scale.set(1.1, 0.72, 0.95);
-        stone.castShadow = true;
+        stone.castShadow = false;
         stone.receiveShadow = true;
         group.add(stone);
       }
@@ -778,10 +804,11 @@ export class WorldGenerator {
       warmRing.position.set(0, 0.14, 0);
       group.add(warmRing);
 
-      // Subtle warm glow light on the primary glacier ridge campfire
-      const warmLight = new THREE.PointLight(0xff8c3b, 3.2, 16, 1.8);
-      warmLight.position.set(0, 1.8, 0);
-      group.add(warmLight);
+      // Additive warm glow sprite (zero dynamic lighting shader cost on mobile GPUs)
+      const glowSprite = new THREE.Sprite(haloMat);
+      glowSprite.position.set(0, 1.35, 0);
+      glowSprite.scale.set(5.4, 5.4, 1);
+      group.add(glowSprite);
 
       this.collisions.registerCircle(cf.x, cf.z, 1.15, 'campfire');
       this.root.add(group);
@@ -1207,7 +1234,7 @@ export class WorldGenerator {
       'river_stones',
       this.assets.createRiverStoneGeometry(),
       riverStones,
-      true,
+      false,
       this.assets.getStonePropMaterial(),
     );
     this.addInstancedBatch(
@@ -1391,7 +1418,7 @@ export class WorldGenerator {
       'meadow_rocks',
       this.assets.createRockGeometry(0x8a9196, 0xa2a8ad),
       meadowRocks,
-      true,
+      false,
       stoneMat,
     );
     this.addInstancedBatch(
@@ -1408,7 +1435,7 @@ export class WorldGenerator {
       'forest_rocks',
       this.assets.createRockGeometry(0x6d6861, 0x847e75),
       forestRocks,
-      true,
+      false,
       stoneMat,
     );
     this.addInstancedBatch(
@@ -1424,7 +1451,7 @@ export class WorldGenerator {
       'desert_rocks',
       this.assets.createRockGeometry(0x9a5638, 0xb87046),
       desertRocks,
-      true,
+      false,
       stoneMat,
     );
     this.addInstancedBatch('dry_trees', this.assets.createDryTreeGeometry(), dryTrees, true, woodMat);
@@ -1439,14 +1466,14 @@ export class WorldGenerator {
       'crater_crystals',
       this.assets.createCraterCrystalGeometry(),
       craterCrystals,
-      true,
+      false,
       crystalMat,
     );
     this.addInstancedBatch(
       'fossil_bones',
       this.assets.createFossilBoneGeometry(),
       fossilBones,
-      true,
+      false,
       stoneMat,
     );
 
@@ -1458,7 +1485,7 @@ export class WorldGenerator {
       'snow_rocks',
       this.assets.createRockGeometry(0x9fb5c7, 0xd8ebf7),
       snowRocks,
-      true,
+      false,
       stoneMat,
     );
   }

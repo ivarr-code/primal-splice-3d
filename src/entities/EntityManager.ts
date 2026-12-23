@@ -166,6 +166,7 @@ export class EntityManager {
   private extraEnemyHpMultiplier = 1.0;
 
   private respawnCheckTimer = 0;
+  private frameCounter = 0;
 
   constructor(
     scene: THREE.Scene,
@@ -675,16 +676,27 @@ export class EntityManager {
     }
   }
 
-  update(dt: number, playerPos: THREE.Vector3, cameraQuat: THREE.Quaternion): void {
-    // 1. Update animal & active Rival visual poses
+  update(
+    dt: number,
+    playerPos: THREE.Vector3,
+    cameraQuat: THREE.Quaternion,
+    allowAnimalShadows = true,
+    isMobile = false,
+  ): void {
+    this.frameCounter = (this.frameCounter + 1) & 0x3fffffff;
+
+    // 1. Update animal & active Rival visual poses with distance culling & 3-tier LOD
     for (let i = 0; i < this.animals.length; i++) {
-      this.animals[i].updateVisuals(dt, cameraQuat);
+      const a = this.animals[i];
+      const dist = Math.hypot(a.position.x - playerPos.x, a.position.z - playerPos.z);
+      a.updateVisuals(dt, cameraQuat, dist, allowAnimalShadows, isMobile, this.frameCounter);
     }
     if (this.activeRival && this.activeRival.alive) {
       this.activeRival.updateVisuals(dt);
     }
 
-    // 2. Update DNA Orbs and prune expired ones
+    // 2. Update DNA Orbs (distance-culled for regular orbs) and prune expired ones
+    const orbCullDistSq = isMobile ? 95 * 95 : 135 * 135;
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const orb = this.orbs[i];
       orb.update(dt);
@@ -692,6 +704,12 @@ export class EntityManager {
         this.orbs.splice(i, 1);
         this.root.remove(orb.mesh);
         orb.dispose();
+      } else if (!orb.isApex) {
+        const dx = orb.position.x - playerPos.x;
+        const dz = orb.position.z - playerPos.z;
+        if (dx * dx + dz * dz > orbCullDistSq) {
+          orb.mesh.visible = false;
+        }
       }
     }
 

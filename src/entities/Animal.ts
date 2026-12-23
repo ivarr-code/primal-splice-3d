@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { AnimalData } from '../data/animals';
 import type { AnimalRigParts, AssetFactory } from '../core/AssetFactory';
-import { TextureFactory } from '../core/TextureFactory';
 import { getHeight } from '../world/TerrainHeight';
 
 export type AnimalAIState =
@@ -28,12 +27,15 @@ export interface DotTickResult {
 }
 
 const DOT_TICK_INTERVAL = 0.5;
+const TMP_UP = new THREE.Vector3(0, 1, 0);
+const TMP_INV_YAW_QUAT = new THREE.Quaternion();
 
 let nextAnimalUid = 1;
 
 /**
- * Runtime entity representing a single low-poly wildlife creature.
- * Manages HP, hit flash, telegraph visual pulse, procedural locomotion, and mini overhead HP bar.
+ * Runtime entity representing a single organic wildlife creature.
+ * Features distance culling, 3-tier LOD animation/shadow culling, shared species PBR materials,
+ * and a high-contrast fog/tone-map-immune red overhead HP bar with golden trailing damage.
  */
 export class Animal {
   readonly uid: number;
@@ -70,12 +72,16 @@ export class Animal {
   lungeVisualTimer = 0;
   voiceProximityTimer = 2.5 + Math.random() * 7.5;
   voiceChaseTimer = 0;
+  aiThrottleAccum = Math.random() * 0.25;
 
   private readonly rig: AnimalRigParts;
+  private readonly assets: AssetFactory;
   private readonly dotEffects = new Map<DotKind, ActiveDotEffect>();
   private hitFlashTimer = 0;
   private animPhase: number;
-  private readonly hpFillMat: THREE.MeshBasicMaterial;
+  private trailHpRatio = 1.0;
+  private currentAppliedMat: THREE.MeshStandardMaterial;
+  private currentCastShadow = true;
 
   constructor(
     data: AnimalData,
@@ -88,6 +94,7 @@ export class Animal {
   ) {
     this.uid = nextAnimalUid++;
     this.data = data;
+    this.assets = assets;
     this.maxHp = Math.round(data.maxHp * hpMult);
     this.hp = this.maxHp;
     this.effectiveAttack = Math.round(data.attack * atkMult);
@@ -100,7 +107,7 @@ export class Animal {
 
     this.rig = assets.createAnimalRig(data);
     this.mesh = this.rig.root;
-    this.hpFillMat = this.rig.hpBarFill.material as THREE.MeshBasicMaterial;
+    this.currentAppliedMat = this.rig.baseMaterial;
 
     const y = getHeight(spawnX, spawnZ) + data.hoverHeight;
     this.position.set(spawnX, y, spawnZ);
@@ -130,7 +137,7 @@ export class Animal {
     this.knockbackVel.x += dirX * knockbackForce * knockResistance;
     this.knockbackVel.y += dirZ * knockbackForce * knockResistance;
 
-    this.updateHpBarVisual();
+    this.syncHpFillScale();
 
     if (this.data.behavior === 'retaliate') {
       this.provoked = true;
@@ -154,7 +161,7 @@ export class Animal {
     this.stunTimer = Math.max(this.stunTimer, effective);
   }
 
-  /** Slows enemy movement speed by 45% (from Silent Swoop / Death Roll). */
+  /** Slows enemy movement speed by 45% (from Silent Swoop / Death Roll / Arctic skills). */
   applySlow(duration: number): void {
     if (!this.alive || duration <= 0) return;
     const effective = this.data.isBoss ? duration * 0.6 : duration;
@@ -173,7 +180,7 @@ export class Animal {
 
   /** Toggles nighttime emissive eyes for predators & Bosses so they gleam in the dark. */
   setNightMode(isNight: boolean): void {
-    if (this.rig.nightEyes) {
+    if (this.rig.nightEyes && this.rig.nightEyes.visible !== isNight) {
       this.rig.nightEyes.visible = isNight;
     }
   }
@@ -208,7 +215,7 @@ export class Animal {
         dot.tickTimer += DOT_TICK_INTERVAL;
         this.hp = Math.max(0, this.hp - dot.damagePerTick);
         this.hitFlashTimer = Math.max(this.hitFlashTimer, 0.08);
-        this.updateHpBarVisual();
+        this.syncHpFillScale();
 
         let killed = false;
         if (this.hp <= 0) {
@@ -227,10 +234,45 @@ export class Animal {
     return results;
   }
 
-  updateVisuals(dt: number, cameraQuaternion: THREE.Quaternion): void {
+  /**
+   * Distance-culled, 3-tier LOD visual update:
+   * - Beyond 85u (mobile) / 120u (desktop): hidden (mesh.visible = false), zero GPU cost
+   * - 45..85u: castShadow = false, joint animation throttled to every 3rd frame
+   * - < 45u: full per-frame animation + dynamic shadows (when enabled)
+   */
+  updateVisuals(
+    dt: number,
+    cameraQuaternion: THREE.Quaternion,
+    distToPlayer = 0,
+    allowShadows = true,
+    isMobile = false,
+    frameCounter = 0,
+  ): void {
+    // 1. Distance visibility culling (Bosses stay visible slightly farther as landmarks)
+    const visCullDist = this.data.isBoss ? (isMobile ? 115 : 145) : isMobile ? 85 : 120;
+    if (distToPlayer > visCullDist) {
+      if (this.mesh.visible) {
+        this.mesh.visible = false;
+      }
+      return;
+    }
+    if (!this.mesh.visible) {
+      this.mesh.visible = true;
+    }
+
     // Sync root transform
     this.mesh.position.copy(this.position);
     this.mesh.rotation.y = this.facingYaw;
+
+    // 2. Shadow culling (only within 45u and when shadows are enabled)
+    const wantShadow = allowShadows && distToPlayer < 45;
+    if (wantShadow !== this.currentCastShadow) {
+      this.currentCastShadow = wantShadow;
+      const meshes = this.rig.meshes;
+      for (let i = 0; i < meshes.length; i++) {
+        meshes[i].castShadow = wantShadow;
+      }
+    }
 
     // Timers
     if (this.hitFlashTimer > 0) {
@@ -240,146 +282,171 @@ export class Animal {
       this.lungeVisualTimer = Math.max(0, this.lungeVisualTimer - dt);
     }
 
-    // Emissive state priority: hit flash (white) > stun (amber) > AoE telegraph > melee telegraph > idle
+    // 3. Shared material state swap (zero per-animal material clones or uniform churn)
+    let desiredMat = this.rig.baseMaterial;
     if (this.hitFlashTimer > 0) {
-      this.rig.material.emissive.setHex(0xffffff);
-      this.rig.material.emissiveIntensity = 0.85;
+      desiredMat = this.assets.getHitFlashMaterial();
     } else if (this.stunTimer > 0) {
-      this.rig.material.emissive.setHex(0xfacc15);
-      this.rig.material.emissiveIntensity = 0.45 + Math.abs(Math.sin(this.animPhase * 3)) * 0.25;
+      desiredMat = this.assets.getStunStateMaterial();
     } else if (this.aiState === 'aoe_telegraph') {
-      const pulse = 0.55 + Math.abs(Math.sin(this.aoeTelegraphTimer * 24)) * 0.45;
-      this.rig.material.emissive.setHex(this.data.bossThemeColor ?? 0xf97316);
-      this.rig.material.emissiveIntensity = pulse;
+      desiredMat = this.assets.getBossAoeMaterial(this.data.bossThemeColor ?? 0xf97316);
     } else if (this.aiState === 'telegraph') {
-      const pulse = 0.45 + Math.abs(Math.sin(this.telegraphTimer * 28)) * 0.5;
-      this.rig.material.emissive.setHex(0xff3b2f);
-      this.rig.material.emissiveIntensity = pulse;
-    } else {
-      this.rig.material.emissive.setHex(0x000000);
-      this.rig.material.emissiveIntensity = 0;
+      desiredMat = this.assets.getTelegraphStateMaterial();
+    }
+    if (desiredMat !== this.currentAppliedMat) {
+      this.currentAppliedMat = desiredMat;
+      const meshes = this.rig.meshes;
+      for (let i = 0; i < meshes.length; i++) {
+        meshes[i].material = desiredMat;
+      }
     }
 
-    // Procedural locomotion & attack pose
+    // 4. Tiered LOD procedural joint animation
     const speedNorm = Math.min(1.25, this.currentSpeed / Math.max(1, this.data.speed));
-    this.animPhase += dt * (2.6 + speedNorm * 8.5);
-
+    const isFlier =
+      this.data.id === 'eagle' || this.data.id === 'owl' || this.data.id === 'ice_eagle';
     const isTelegraph = this.aiState === 'telegraph' || this.aiState === 'aoe_telegraph';
-    const lungeProgress = this.lungeVisualTimer > 0 ? Math.sin((this.lungeVisualTimer / 0.22) * Math.PI) : 0;
 
-    let bodyBobY = 0;
-    let bodyPitch = 0;
-    let bodyOffsetZ = lungeProgress * 0.42;
-
-    if (this.aiState === 'aoe_telegraph') {
-      // Dramatic rear-up / gather pose before Boss AoE slam or nova
-      bodyPitch = -0.28;
-      bodyBobY = 0.22;
-      bodyOffsetZ = -0.2;
-    } else if (this.aiState === 'telegraph') {
-      bodyOffsetZ = -0.22;
-      bodyPitch = -0.16;
-      bodyBobY = -0.06;
-    } else if (this.stunTimer > 0) {
-      // Slight dazed wobble while stunned
-      bodyPitch = Math.sin(this.animPhase * 4) * 0.1;
-    }
-
-    if (this.data.id === 'eagle' || this.data.id === 'owl') {
-      // Continuous wing flapping & gentle hover bob
+    if (isFlier) {
       const flapSpeed = isTelegraph ? 18 : 8.5 + speedNorm * 4.5;
-      this.animPhase += dt * (flapSpeed - (2.6 + speedNorm * 8.5));
-      const flapAngle = Math.sin(this.animPhase) * 0.62;
-      bodyBobY += Math.sin(this.animPhase * 0.5) * 0.16 - lungeProgress * 0.7;
-      bodyPitch += speedNorm * 0.16 + lungeProgress * 0.35;
-
-      if (this.rig.wings) {
-        this.rig.wings[0].rotation.z = flapAngle;
-        this.rig.wings[1].rotation.z = -flapAngle;
-      }
-    } else if (this.data.id === 'rabbit' || this.data.id === 'frog') {
-      // Hopping cycle
-      const hop = Math.max(0, Math.sin(this.animPhase * 1.15)) * 0.42 * speedNorm;
-      bodyBobY += hop;
-      bodyPitch += Math.cos(this.animPhase * 1.15) * 0.18 * speedNorm;
-      for (let i = 0; i < this.rig.limbs.length; i++) {
-        const isFront = i < 2;
-        this.rig.limbs[i].rotation.x = (isFront ? -1 : 1) * hop * 1.8;
-      }
+      this.animPhase += dt * flapSpeed;
     } else {
-      // Quadruped / hexapod limb swing
-      const swingAmp =
-        this.data.id === 'turtle'
-          ? 0.32
-          : this.data.id === 'scorpion' || this.data.id === 'crocodile' || this.data.id === 'komodo'
-            ? 0.45
-            : 0.62;
-      const swing = Math.sin(this.animPhase) * swingAmp * speedNorm;
-      bodyBobY += Math.abs(Math.sin(this.animPhase)) * 0.06 * speedNorm;
-
-      for (let i = 0; i < this.rig.limbs.length; i++) {
-        const sign = i % 3 === 0 ? 1 : -1;
-        this.rig.limbs[i].rotation.x = swing * sign;
-      }
+      this.animPhase += dt * (2.6 + speedNorm * 8.5);
     }
 
-    if (this.rig.tailPivot) {
-      if (this.data.id === 'scorpion' || this.data.id === 'boss_emperor_scorpion') {
-        this.rig.tailPivot.rotation.x = isTelegraph
-          ? -0.35
-          : lungeProgress * 0.75 + Math.sin(this.animPhase * 0.5) * 0.08;
-      } else if (
-        this.data.id === 'cobra' ||
-        this.data.id === 'crocodile' ||
-        this.data.id === 'komodo'
-      ) {
-        this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.4) * 0.42;
+    const shouldAnimateJoints =
+      distToPlayer < 45 || (distToPlayer <= 85 && (frameCounter + this.uid) % 3 === 0);
+
+    if (shouldAnimateJoints) {
+      const lungeProgress =
+        this.lungeVisualTimer > 0 ? Math.sin((this.lungeVisualTimer / 0.22) * Math.PI) : 0;
+
+      let bodyBobY = 0;
+      let bodyPitch = 0;
+      let bodyOffsetZ = lungeProgress * 0.42;
+
+      if (this.aiState === 'aoe_telegraph') {
+        bodyPitch = -0.28;
+        bodyBobY = 0.22;
+        bodyOffsetZ = -0.2;
+      } else if (this.aiState === 'telegraph') {
+        bodyOffsetZ = -0.22;
+        bodyPitch = -0.16;
+        bodyBobY = -0.06;
+      } else if (this.stunTimer > 0) {
+        bodyPitch = Math.sin(this.animPhase * 4) * 0.1;
+      }
+
+      if (isFlier) {
+        const flapAngle = Math.sin(this.animPhase) * 0.62;
+        bodyBobY += Math.sin(this.animPhase * 0.5) * 0.16 - lungeProgress * 0.7;
+        bodyPitch += speedNorm * 0.16 + lungeProgress * 0.35;
+
+        if (this.rig.wings) {
+          this.rig.wings[0].rotation.z = flapAngle;
+          this.rig.wings[1].rotation.z = -flapAngle;
+        }
+      } else if (this.data.id === 'rabbit' || this.data.id === 'frog') {
+        const hop = Math.max(0, Math.sin(this.animPhase * 1.15)) * 0.42 * speedNorm;
+        bodyBobY += hop;
+        bodyPitch += Math.cos(this.animPhase * 1.15) * 0.18 * speedNorm;
+        for (let i = 0; i < this.rig.limbs.length; i++) {
+          const isFront = i < 2;
+          this.rig.limbs[i].rotation.x = (isFront ? -1 : 1) * hop * 1.8;
+        }
       } else {
-        this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.2) * 0.25;
+        const swingAmp =
+          this.data.id === 'turtle'
+            ? 0.32
+            : this.data.id === 'scorpion' ||
+                this.data.id === 'crocodile' ||
+                this.data.id === 'komodo'
+              ? 0.45
+              : 0.62;
+        const swing = Math.sin(this.animPhase) * swingAmp * speedNorm;
+        bodyBobY += Math.abs(Math.sin(this.animPhase)) * 0.06 * speedNorm;
+
+        for (let i = 0; i < this.rig.limbs.length; i++) {
+          const sign = i % 3 === 0 ? 1 : -1;
+          this.rig.limbs[i].rotation.x = swing * sign;
+        }
+      }
+
+      if (this.rig.tailPivot) {
+        if (this.data.id === 'scorpion' || this.data.id === 'boss_emperor_scorpion') {
+          this.rig.tailPivot.rotation.x = isTelegraph
+            ? -0.35
+            : lungeProgress * 0.75 + Math.sin(this.animPhase * 0.5) * 0.08;
+        } else if (
+          this.data.id === 'cobra' ||
+          this.data.id === 'crocodile' ||
+          this.data.id === 'komodo'
+        ) {
+          this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.4) * 0.42;
+        } else {
+          this.rig.tailPivot.rotation.y = Math.sin(this.animPhase * 1.2) * 0.25;
+        }
+      }
+
+      if (this.rig.claws) {
+        const pinch = isTelegraph
+          ? 0.28
+          : lungeProgress * -0.35 + Math.sin(this.animPhase * 0.7) * 0.08;
+        this.rig.claws[0].rotation.y = pinch;
+        this.rig.claws[1].rotation.y = -pinch;
+      }
+
+      this.rig.bodyGroup.position.set(0, bodyBobY, bodyOffsetZ);
+      this.rig.bodyGroup.rotation.x = bodyPitch;
+    }
+
+    // 5. High-contrast non-boss red HP bar with golden trailing damage & zero-GC billboarding
+    const hpRatio = Math.max(0, Math.min(1, this.hp / this.maxHp));
+    const isAggroNearby =
+      (this.aiState === 'chase' || this.aiState === 'telegraph') && distToPlayer < 26;
+    const showHpBar =
+      !this.data.isBoss &&
+      this.alive &&
+      distToPlayer <= 42 &&
+      (hpRatio < 0.999 || isAggroNearby);
+
+    if (this.rig.hpBarGroup.visible !== showHpBar) {
+      this.rig.hpBarGroup.visible = showHpBar;
+      if (showHpBar) {
+        this.syncHpFillScale();
       }
     }
 
-    if (this.rig.claws) {
-      const pinch = isTelegraph ? 0.28 : lungeProgress * -0.35 + Math.sin(this.animPhase * 0.7) * 0.08;
-      this.rig.claws[0].rotation.y = pinch;
-      this.rig.claws[1].rotation.y = -pinch;
-    }
+    if (showHpBar) {
+      // Smoothly shrink yellow-white trailing damage bar toward current red HP fill
+      if (this.trailHpRatio > hpRatio) {
+        this.trailHpRatio += (hpRatio - this.trailHpRatio) * (1 - Math.exp(-5.5 * dt));
+        if (this.trailHpRatio - hpRatio < 0.002) {
+          this.trailHpRatio = hpRatio;
+        }
+      } else {
+        this.trailHpRatio = hpRatio;
+      }
+      this.rig.hpBarTrail.scale.x = Math.max(0.001, this.trailHpRatio);
 
-    this.rig.bodyGroup.position.set(0, bodyBobY, bodyOffsetZ);
-    this.rig.bodyGroup.rotation.x = bodyPitch;
-
-    // Billboard overhead HP bar toward camera when damaged
-    if (this.rig.hpBarGroup.visible) {
+      // Zero-allocation screen-aligned billboarding
       this.rig.hpBarGroup.quaternion.copy(cameraQuaternion);
-      // Cancel parent yaw so billboard stays perfectly screen-aligned
-      this.rig.hpBarGroup.rotation.order = 'YXZ';
-      this.rig.hpBarGroup.quaternion.premultiply(
-        new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -this.facingYaw),
-      );
+      TMP_INV_YAW_QUAT.setFromAxisAngle(TMP_UP, -this.facingYaw);
+      this.rig.hpBarGroup.quaternion.premultiply(TMP_INV_YAW_QUAT);
     }
   }
 
+  /** All geometries & materials are shared via AssetFactory — zero per-animal GPU disposal needed. */
   dispose(): void {
-    TextureFactory.getInstance().unregisterMaterial(this.rig.material);
-    this.rig.material.dispose();
-    this.hpFillMat.dispose();
-    if (this.rig.nightEyes) {
-      (this.rig.nightEyes.material as THREE.Material).dispose();
-    }
+    this.dotEffects.clear();
   }
 
-  private updateHpBarVisual(): void {
+  private syncHpFillScale(): void {
     const ratio = Math.max(0, Math.min(1, this.hp / this.maxHp));
-    // Biome Bosses use the dedicated contextual Boss HUD Bar instead of tiny overhead bars
-    this.rig.hpBarGroup.visible = !this.data.isBoss && this.alive && ratio < 0.999;
     this.rig.hpBarFill.scale.x = Math.max(0.001, ratio);
-
-    if (ratio > 0.5) {
-      this.hpFillMat.color.setHex(0x4ade80);
-    } else if (ratio > 0.25) {
-      this.hpFillMat.color.setHex(0xfacc15);
-    } else {
-      this.hpFillMat.color.setHex(0xef4444);
+    if (this.trailHpRatio < ratio) {
+      this.trailHpRatio = ratio;
+      this.rig.hpBarTrail.scale.x = Math.max(0.001, ratio);
     }
   }
 }

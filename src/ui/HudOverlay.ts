@@ -163,7 +163,16 @@ export class HudOverlay {
   private fpsAccumTime = 0;
   private fpsFrames = 0;
   private minimapAccum = 0;
+  private minimapStaticCanvas: HTMLCanvasElement | null = null;
+  private minimapStaticSize = 0;
   private lastTimerSeconds = -1;
+  private lastBiomeId = '';
+  private lastHpText = '';
+  private lastHpWidth = '';
+  private lastHpBand = -1;
+  private lastXpVal = -1;
+  private lastPowerVal = -1;
+  private lastFpsVal = -1;
 
   private readonly onMuteClickBound: () => void;
   private readonly onCodexClickBound: () => void;
@@ -635,6 +644,8 @@ export class HudOverlay {
   }
 
   setBiome(biome: BiomeConfig): void {
+    if (biome.id === this.lastBiomeId) return;
+    this.lastBiomeId = biome.id;
     this.biomeDotEl.style.backgroundColor = biome.accentColor;
     this.biomeDotEl.style.color = biome.accentColor;
     this.biomeZoneEl.textContent = `Zona ${biome.zoneIndex}`;
@@ -643,17 +654,33 @@ export class HudOverlay {
 
   setHealth(current: number, max: number): void {
     const pct = Math.max(0, Math.min(100, (current / Math.max(1, max)) * 100));
-    this.hpFillEl.style.width = `${pct.toFixed(1)}%`;
-    this.hpFillEl.classList.toggle('is-mid', pct <= 60 && pct > 30);
-    this.hpFillEl.classList.toggle('is-low', pct <= 30);
-    this.hpTextEl.textContent = `${Math.ceil(current)}/${Math.round(max)}`;
+    const widthStr = `${pct.toFixed(1)}%`;
+    if (widthStr !== this.lastHpWidth) {
+      this.lastHpWidth = widthStr;
+      this.hpFillEl.style.width = widthStr;
+    }
+    const band = pct <= 30 ? 2 : pct <= 60 ? 1 : 0;
+    if (band !== this.lastHpBand) {
+      this.lastHpBand = band;
+      this.hpFillEl.classList.toggle('is-mid', band === 1);
+      this.hpFillEl.classList.toggle('is-low', band === 2);
+    }
+    const hpStr = `${Math.ceil(current)}/${Math.round(max)}`;
+    if (hpStr !== this.lastHpText) {
+      this.lastHpText = hpStr;
+      this.hpTextEl.textContent = hpStr;
+    }
   }
 
   setXp(xp: number): void {
+    if (xp === this.lastXpVal) return;
+    this.lastXpVal = xp;
     this.xpValueEl.textContent = `${xp} XP`;
   }
 
   setPowerScore(powerScore: number): void {
+    if (powerScore === this.lastPowerVal) return;
+    this.lastPowerVal = powerScore;
     this.powerValueEl.textContent = `PWR ${powerScore}`;
   }
 
@@ -946,7 +973,124 @@ export class HudOverlay {
     }
   }
 
-  /** Renders the circular island Mini-Map throttled to ~16 FPS for low overhead. */
+  /** Pre-renders the static island, biome rings, Snow sector, Frozen Pond, Campfires, River & Lake ONCE. */
+  private ensureMinimapStaticLayer(size: number): HTMLCanvasElement {
+    if (this.minimapStaticCanvas && this.minimapStaticSize === size) {
+      return this.minimapStaticCanvas;
+    }
+
+    const off = document.createElement('canvas');
+    off.width = size;
+    off.height = size;
+    const ctx = off.getContext('2d');
+    if (ctx) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      const mapRadius = size * 0.45;
+      const scale = mapRadius / PLAYABLE_RADIUS;
+
+      // Circular ocean background
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
+      ctx.fillStyle = '#145875';
+      ctx.fill();
+
+      const drawRing = (worldRadius: number, fill: string, stroke?: string): void => {
+        ctx.beginPath();
+        ctx.arc(cx, cy, worldRadius * scale, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        if (stroke) {
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      };
+
+      drawRing(BIOMES[2].maxRadius, '#9c5a34', 'rgba(255,255,255,0.22)');
+      drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
+      drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
+
+      // Northern Snow & Glacier sector wedge + Frozen Pond + 3 Warm Campfires
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, PLAYABLE_RADIUS * scale, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE);
+      ctx.arc(cx, cy, SNOW_MIN_RADIUS * scale, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, true);
+      ctx.closePath();
+      ctx.fillStyle = '#dceef9';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(
+        cx + FROZEN_POND_CENTER_X * scale,
+        cy + FROZEN_POND_CENTER_Z * scale,
+        FROZEN_POND_RADIUS * scale,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fill();
+
+      for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
+        const cf = SNOW_CAMPFIRES[i];
+        ctx.beginPath();
+        ctx.arc(cx + cf.x * scale, cy + cf.z * scale, 2.2, 0, Math.PI * 2);
+        ctx.fillStyle = '#fb923c';
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Clip freshwater features cleanly to island circle
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.485, 0, Math.PI * 2);
+      ctx.clip();
+
+      const riverPts = getRiverPolyline();
+      if (riverPts.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(cx + riverPts[0].x * scale, cy + riverPts[0].z * scale);
+        for (let i = 1; i < riverPts.length; i++) {
+          ctx.lineTo(cx + riverPts[i].x * scale, cy + riverPts[i].z * scale);
+        }
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(216, 195, 142, 0.55)';
+        ctx.lineWidth = Math.max(4.4, 15.5 * scale);
+        ctx.stroke();
+        ctx.strokeStyle = '#32c8d8';
+        ctx.lineWidth = Math.max(2.6, 11.5 * scale);
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      const lakeSamples = 20;
+      for (let i = 0; i <= lakeSamples; i++) {
+        const theta = (i / lakeSamples) * Math.PI * 2;
+        const rad = getLakeRadiusAtAngle(theta) * scale;
+        const lx = cx + LAKE_CENTER_X * scale + Math.cos(theta) * rad;
+        const ly = cy + LAKE_CENTER_Z * scale + Math.sin(theta) * rad;
+        if (i === 0) ctx.moveTo(lx, ly);
+        else ctx.lineTo(lx, ly);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#2ec4d6';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(216, 195, 142, 0.7)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    this.minimapStaticCanvas = off;
+    this.minimapStaticSize = size;
+    return off;
+  }
+
+  /** Renders the circular island Mini-Map throttled to 10 FPS using cached static terrain blit. */
   updateMinimap(
     dt: number,
     playerPos: THREE.Vector3,
@@ -958,7 +1102,7 @@ export class HudOverlay {
   ): void {
     if (!this.minimapCtx) return;
     this.minimapAccum += dt;
-    if (this.minimapAccum < 0.06) return;
+    if (this.minimapAccum < 0.1) return;
     this.minimapAccum = 0;
 
     const ctx = this.minimapCtx;
@@ -969,108 +1113,7 @@ export class HudOverlay {
     const scale = mapRadius / PLAYABLE_RADIUS;
 
     ctx.clearRect(0, 0, size, size);
-
-    // Circular ocean background
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
-    ctx.fillStyle = '#145875';
-    ctx.fill();
-
-    // 3 concentric biome zones (outermost -> innermost)
-    const drawRing = (worldRadius: number, fill: string, stroke?: string): void => {
-      ctx.beginPath();
-      ctx.arc(cx, cy, worldRadius * scale, 0, Math.PI * 2);
-      ctx.fillStyle = fill;
-      ctx.fill();
-      if (stroke) {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-    };
-
-    drawRing(BIOMES[2].maxRadius, '#9c5a34', 'rgba(255,255,255,0.22)');
-    drawRing(BIOMES[1].maxRadius, '#2e5d38', 'rgba(255,255,255,0.16)');
-    drawRing(BIOMES[0].maxRadius, '#5bb547', 'rgba(255,255,255,0.18)');
-
-    // Northern Snow & Glacier sector wedge (r: 115..240) + Frozen Pond + Warm Campfires
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, PLAYABLE_RADIUS * scale, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE);
-    ctx.arc(cx, cy, SNOW_MIN_RADIUS * scale, SNOW_CENTER_ANGLE + SNOW_HALF_ANGLE, SNOW_CENTER_ANGLE - SNOW_HALF_ANGLE, true);
-    ctx.closePath();
-    ctx.fillStyle = '#dceef9';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    // Frozen glacial pond marker
-    ctx.beginPath();
-    ctx.arc(
-      cx + FROZEN_POND_CENTER_X * scale,
-      cy + FROZEN_POND_CENTER_Z * scale,
-      FROZEN_POND_RADIUS * scale,
-      0,
-      Math.PI * 2,
-    );
-    ctx.fillStyle = '#7dd3fc';
-    ctx.fill();
-
-    // 3 Warm Campfire markers (tiny warm orange beacon dots)
-    for (let i = 0; i < SNOW_CAMPFIRES.length; i++) {
-      const cf = SNOW_CAMPFIRES[i];
-      ctx.beginPath();
-      ctx.arc(cx + cf.x * scale, cy + cf.z * scale, 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = '#fb923c';
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Clip freshwater features cleanly to the island circle
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, size * 0.485, 0, Math.PI * 2);
-    ctx.clip();
-
-    // Winding shallow river path from lake to coastal estuary
-    const riverPts = getRiverPolyline();
-    if (riverPts.length > 1) {
-      ctx.beginPath();
-      ctx.moveTo(cx + riverPts[0].x * scale, cy + riverPts[0].z * scale);
-      for (let i = 1; i < riverPts.length; i++) {
-        ctx.lineTo(cx + riverPts[i].x * scale, cy + riverPts[i].z * scale);
-      }
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      // Soft sandy riverbank halo
-      ctx.strokeStyle = 'rgba(216, 195, 142, 0.55)';
-      ctx.lineWidth = Math.max(4.4, 15.5 * scale);
-      ctx.stroke();
-      // Crystal turquoise river water
-      ctx.strokeStyle = '#32c8d8';
-      ctx.lineWidth = Math.max(2.6, 11.5 * scale);
-      ctx.stroke();
-    }
-
-    // Natural freshwater lake basin
-    ctx.beginPath();
-    const lakeSamples = 20;
-    for (let i = 0; i <= lakeSamples; i++) {
-      const theta = (i / lakeSamples) * Math.PI * 2;
-      const rad = getLakeRadiusAtAngle(theta) * scale;
-      const lx = cx + LAKE_CENTER_X * scale + Math.cos(theta) * rad;
-      const ly = cy + LAKE_CENTER_Z * scale + Math.sin(theta) * rad;
-      if (i === 0) ctx.moveTo(lx, ly);
-      else ctx.lineTo(lx, ly);
-    }
-    ctx.closePath();
-    ctx.fillStyle = '#2ec4d6';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(216, 195, 142, 0.7)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.restore();
+    ctx.drawImage(this.ensureMinimapStaticLayer(size), 0, 0);
 
     // Wildlife & Boss dots colored by Tier / Boss Theme
     const bossPulse = 4.2 + Math.sin(elapsed * 6) * 1.1;
@@ -1167,9 +1210,12 @@ export class HudOverlay {
     this.fpsAccumTime += dt;
     this.fpsFrames += 1;
 
-    if (this.fpsAccumTime >= 0.25) {
+    if (this.fpsAccumTime >= 0.35) {
       const fps = Math.round(this.fpsFrames / this.fpsAccumTime);
-      this.fpsEl.textContent = `${fps} FPS`;
+      if (fps !== this.lastFpsVal) {
+        this.lastFpsVal = fps;
+        this.fpsEl.textContent = `${fps} FPS`;
+      }
       this.fpsAccumTime = 0;
       this.fpsFrames = 0;
     }
