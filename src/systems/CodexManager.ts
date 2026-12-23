@@ -26,6 +26,7 @@ export type AchievementId =
   | 'apex_evolution'
   | 'genetics_collector'
   | 'rival_hunter'
+  | 'shadow_slayer'
   | 'island_sovereign'
   | 'beyond_limits';
 
@@ -104,6 +105,12 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     icon: '⚔️',
   },
   {
+    id: 'shadow_slayer',
+    title: 'Penakluk Bayangan',
+    description: 'Kalahkan 1 Ghost Rival dari Leaderboard Global.',
+    icon: '👻',
+  },
+  {
     id: 'island_sovereign',
     title: 'Penguasa Pulau',
     description: 'Kalahkan Prime Sovereign Chimera dan raih Victory.',
@@ -137,6 +144,7 @@ export interface UnlockRecord {
 export interface EndgameCodexRecord {
   rivalDiscovered: boolean;
   rivalDefeated: number;
+  ghostDefeated: number;
   primeDiscovered: boolean;
   primeDefeated: number;
   highestWorldTier: number;
@@ -189,6 +197,7 @@ function createEmptyCodexState(): CodexState {
     endgame: {
       rivalDiscovered: false,
       rivalDefeated: 0,
+      ghostDefeated: 0,
       primeDiscovered: false,
       primeDefeated: 0,
       highestWorldTier: 1,
@@ -227,8 +236,8 @@ export class CodexManager {
       this.events.on('mutation:changed', ({ activeDNA, activeSynergies, stats }) => {
         this.recordMutationState(activeDNA, activeSynergies, stats.posture);
       }),
-      this.events.on('rival:defeated', ({ isPrime }) => {
-        this.recordEndgameDefeat(isPrime);
+      this.events.on('rival:defeated', ({ isPrime, isGhost }) => {
+        this.recordEndgameDefeat(isPrime, Boolean(isGhost));
       }),
       this.events.on('worldTier:advanced', ({ worldTier }) => {
         if (worldTier > this.state.endgame.highestWorldTier) {
@@ -432,7 +441,7 @@ export class CodexManager {
     }
   }
 
-  private recordEndgameDefeat(isPrime: boolean): void {
+  private recordEndgameDefeat(isPrime: boolean, isGhost = false): void {
     if (isPrime) {
       this.state.endgame.primeDefeated += 1;
       if (!this.state.endgame.primeDiscovered) {
@@ -448,17 +457,23 @@ export class CodexManager {
       this.tryUnlockAchievement('island_sovereign');
     } else {
       this.state.endgame.rivalDefeated += 1;
+      if (isGhost) {
+        this.state.endgame.ghostDefeated += 1;
+      }
       if (!this.state.endgame.rivalDiscovered) {
         this.state.endgame.rivalDiscovered = true;
         this.events.emit('codex:unlock', {
           kind: 'boss',
           title: 'Codex Terbuka: Rival Chimera',
           subtitle: 'Pemburu chimera Apex tercatat di Codex!',
-          accentColor: '#ef4444',
+          accentColor: isGhost ? '#38e8ff' : '#ef4444',
         });
       }
       this.saveAndBroadcast();
       this.tryUnlockAchievement('rival_hunter');
+      if (isGhost) {
+        this.tryUnlockAchievement('shadow_slayer');
+      }
     }
   }
 
@@ -559,6 +574,7 @@ export class CodexManager {
         base.endgame = {
           rivalDiscovered: Boolean(eg.rivalDiscovered),
           rivalDefeated: Math.max(0, Math.floor(Number(eg.rivalDefeated) || 0)),
+          ghostDefeated: Math.max(0, Math.floor(Number(eg.ghostDefeated) || 0)),
           primeDiscovered: Boolean(eg.primeDiscovered),
           primeDefeated: Math.max(0, Math.floor(Number(eg.primeDefeated) || 0)),
           highestWorldTier: Math.max(1, Math.floor(Number(eg.highestWorldTier) || 1)),

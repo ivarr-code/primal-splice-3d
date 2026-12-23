@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   ANIMAL_BY_ID,
   ANIMALS,
+  SYNERGIES,
   type AnimalData,
   type AnimalId,
   type BeastPosture,
@@ -15,6 +16,7 @@ import {
   getWorldTierHpMultiplier,
   getWorldTierSpeedMultiplier,
 } from '../systems/InfamySystem';
+import type { GhostRivalCandidate } from '../systems/LeaderboardService';
 import { getHeight } from '../world/TerrainHeight';
 
 export type RivalSkillKind =
@@ -22,6 +24,8 @@ export type RivalSkillKind =
   | 'venom_spit'
   | 'quake_stomp'
   | 'shell_guard'
+  | 'glacial_gale'
+  | 'permafrost_slam'
   | 'sovereign_roar'
   | 'venom_barrage'
   | 'sky_dive'
@@ -91,6 +95,158 @@ function pickRivalLoadout(level: number): { dna: AnimalData[]; skills: RivalSkil
   return { dna, skills: ['pounce', 'venom_spit', 'quake_stomp', 'shell_guard'] };
 }
 
+function deriveSkillsFromDna(dna: readonly AnimalData[], level: number): RivalSkillKind[] {
+  const skills: RivalSkillKind[] = [];
+  const add = (s: RivalSkillKind): void => {
+    if (!skills.includes(s)) skills.push(s);
+  };
+
+  for (const d of dna) {
+    switch (d.id) {
+      case 'ice_eagle':
+        add('glacial_gale');
+        break;
+      case 'polar_bear':
+        add('permafrost_slam');
+        break;
+      case 'cobra':
+      case 'scorpion':
+      case 'komodo':
+        add('venom_spit');
+        break;
+      case 'rhino':
+      case 'gorilla':
+      case 'hippo':
+        add('quake_stomp');
+        break;
+      case 'turtle':
+        add('shell_guard');
+        break;
+      case 'eagle':
+      case 'owl':
+        add('sky_dive');
+        break;
+      case 'lion':
+        add('sovereign_roar');
+        break;
+      default:
+        add('pounce');
+        break;
+    }
+  }
+
+  if (skills.length === 0) add('pounce');
+  const maxSkills = level >= 4 ? 3 : level >= 2 ? 2 : 2;
+  return skills.slice(0, maxSkills);
+}
+
+function buildGhostLoadout(
+  level: number,
+  ghost: GhostRivalCandidate,
+): { dna: AnimalData[]; skills: RivalSkillKind[]; hasSynergy: boolean } {
+  const dna: AnimalData[] = [];
+  for (const id of ghost.dnaIds) {
+    const def = ANIMAL_BY_ID[id];
+    if (def && !def.isBoss && !dna.some((c) => c.id === def.id) && dna.length < 5) {
+      dna.push(def);
+    }
+  }
+
+  // If an older leaderboard record had < 3 DNA, pad gently to match Infamy level balance
+  const minSlots = level === 1 ? 3 : level === 2 ? 4 : 5;
+  if (dna.length < minSlots && dna.length < 3) {
+    const pool = ANIMALS.filter((a) => (level >= 3 ? a.tier >= 2 : a.tier <= 2));
+    const shuffled = [...pool].sort(() => Math.random() - 0.5);
+    for (const item of shuffled) {
+      if (dna.length >= minSlots) break;
+      if (!dna.some((c) => c.id === item.id)) {
+        dna.push(item);
+      }
+    }
+  }
+
+  // Fallback safeguard if still empty
+  if (dna.length === 0) {
+    return { ...pickRivalLoadout(level), hasSynergy: false };
+  }
+
+  const idSet = new Set(dna.map((d) => d.id));
+  let hasSynergy = false;
+  for (const syn of SYNERGIES) {
+    if (syn.check(idSet, dna.length)) {
+      hasSynergy = true;
+      break;
+    }
+  }
+
+  return {
+    dna,
+    skills: deriveSkillsFromDna(dna, level),
+    hasSynergy,
+  };
+}
+
+function createGhostNametagSprite(rank: number, playerName: string): {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  material: THREE.SpriteMaterial;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 320;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const label = `GHOST #${rank} • ${playerName.slice(0, 18)}`;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Dark translucent pill with bright spectral cyan border
+    const padX = 10;
+    const padY = 6;
+    const w = canvas.width - padX * 2;
+    const h = canvas.height - padY * 2;
+    const r = h / 2;
+
+    ctx.beginPath();
+    ctx.moveTo(padX + r, padY);
+    ctx.lineTo(padX + w - r, padY);
+    ctx.arcTo(padX + w, padY, padX + w, padY + r, r);
+    ctx.lineTo(padX + w, padY + h - r);
+    ctx.arcTo(padX + w, padY + h, padX + w - r, padY + h, r);
+    ctx.lineTo(padX + r, padY + h);
+    ctx.arcTo(padX, padY + h, padX, padY + h - r, r);
+    ctx.lineTo(padX, padY + r);
+    ctx.arcTo(padX, padY, padX + r, padY, r);
+    ctx.closePath();
+
+    ctx.fillStyle = 'rgba(7, 22, 34, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = '#38e8ff';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.font = '800 20px system-ui, -apple-system, Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#e0faff';
+    ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1, w - 24);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    toneMapped: false,
+    fog: false,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.renderOrder = 1001;
+  sprite.scale.set(3.2, 0.56, 1);
+  return { sprite, texture, material };
+}
+
 function resolvePosture(dna: readonly AnimalData[]): BeastPosture {
   let bestTier = 0;
   let posture: BeastPosture = 'hunched';
@@ -112,6 +268,10 @@ export class RivalChimera {
   readonly uid: number;
   readonly level: number;
   readonly isPrime: boolean;
+  readonly isGhost: boolean;
+  readonly ghostRank: number | null;
+  readonly ghostPowerScore: number;
+  readonly ghostPlayerName: string;
   readonly name: string;
   readonly title: string;
   readonly dna: readonly AnimalData[];
@@ -168,6 +328,9 @@ export class RivalChimera {
   private readonly auraRingGeo: THREE.RingGeometry;
   private readonly beaconMesh?: THREE.Mesh;
   private readonly beaconMat?: THREE.MeshBasicMaterial;
+  private readonly nametagSprite?: THREE.Sprite;
+  private readonly nametagTex?: THREE.CanvasTexture;
+  private readonly nametagMat?: THREE.SpriteMaterial;
   private readonly eyeMat: THREE.MeshBasicMaterial;
   private readonly eyeMeshes: THREE.Mesh[] = [];
   private readonly dotEffects = new Map<DotKind, { kind: DotKind; damagePerTick: number; remaining: number; tickTimer: number }>();
@@ -182,18 +345,35 @@ export class RivalChimera {
     spawnX: number,
     spawnZ: number,
     assets: AssetFactory,
+    ghostSpec?: GhostRivalCandidate | null,
   ) {
     this.uid = nextRivalUid++;
     this.level = Math.max(1, Math.min(5, level));
     this.isPrime = this.level >= 5;
-    this.title = RIVAL_TITLES[this.level] ?? 'NEMESIS';
+    this.isGhost = !this.isPrime && Boolean(ghostSpec);
+    this.ghostRank = this.isGhost && ghostSpec ? ghostSpec.rank : null;
+    this.ghostPowerScore = this.isGhost && ghostSpec ? ghostSpec.powerScore : 0;
+    this.ghostPlayerName = this.isGhost && ghostSpec ? ghostSpec.playerName : '';
+    this.title = this.isGhost
+      ? `GHOST #${this.ghostRank}`
+      : (RIVAL_TITLES[this.level] ?? 'NEMESIS');
     this.name = this.isPrime
       ? 'PRIME SOVEREIGN CHIMERA'
-      : `RIVAL CHIMERA LV.${this.level} — ${this.title}`;
+      : this.isGhost
+        ? `GHOST #${this.ghostRank} — ${this.ghostPlayerName}`
+        : `RIVAL CHIMERA LV.${this.level} — ${this.title}`;
 
-    const loadout = pickRivalLoadout(this.level);
-    this.dna = loadout.dna;
-    this.skills = loadout.skills;
+    let hasGhostSynergy = false;
+    if (this.isGhost && ghostSpec) {
+      const loadout = buildGhostLoadout(this.level, ghostSpec);
+      this.dna = loadout.dna;
+      this.skills = loadout.skills;
+      hasGhostSynergy = loadout.hasSynergy;
+    } else {
+      const loadout = pickRivalLoadout(this.level);
+      this.dna = loadout.dna;
+      this.skills = loadout.skills;
+    }
     this.posture = resolvePosture(this.dna);
 
     // Pick highest-tier species for Apex DNA Orb drop & voice family
@@ -203,8 +383,8 @@ export class RivalChimera {
     }
     this.dominantSpecies = topSpecies;
 
-    const hpMult = getWorldTierHpMultiplier(worldTier);
-    const atkMult = getWorldTierAttackMultiplier(worldTier);
+    const hpMult = getWorldTierHpMultiplier(worldTier) * (hasGhostSynergy ? 1.08 : 1.0);
+    const atkMult = getWorldTierAttackMultiplier(worldTier) * (hasGhostSynergy ? 1.06 : 1.0);
     const spdMult = getWorldTierSpeedMultiplier(worldTier);
 
     const baseHps = [0, 340, 520, 740, 980, 1680];
@@ -221,28 +401,39 @@ export class RivalChimera {
     this.speed = baseSpds[this.level] * spdMult;
     this.collisionRadius = this.isPrime ? 1.45 : 0.72 * this.visualScale;
     this.attackRange = this.isPrime ? 4.1 : 2.35 + this.visualScale * 0.55;
-    this.mutagenPowerBonus = mutagenBonuses[this.level];
+    // Defeating a Ghost Rival grants +25% bonus Mutagen Core Power Score!
+    this.mutagenPowerBonus = this.isGhost
+      ? Math.round(mutagenBonuses[this.level] * 1.25)
+      : mutagenBonuses[this.level];
     this.xpReward = Math.round(xpRewards[this.level] * (1 + (worldTier - 1) * 0.5));
 
     // Reuse base human rig + modular ChimeraRigBuilder!
     this.rig = assets.createBaseHumanRig();
     this.mesh = this.rig.root;
-    this.mesh.name = this.isPrime ? 'prime_sovereign' : `rival_lv${this.level}`;
+    this.mesh.name = this.isPrime
+      ? 'prime_sovereign'
+      : this.isGhost
+        ? `ghost_rival_rank${this.ghostRank}`
+        : `rival_lv${this.level}`;
     this.mesh.scale.setScalar(this.visualScale);
 
-    // Dark crimson-obsidian rival coloration so Rival is unmistakably distinct from player
+    // Spectral cyan-indigo palette for Ghost Rivals vs dark crimson-obsidian for bot Rivals
     const rivalColors = this.isPrime
       ? [0x2a141c, 0x160b14, 0x5c1022, 0xfbbf24, 0x1e1320, 0x260c14]
-      : [0x4c3034, 0x1a131c, 0x691826, 0xd97706, 0x231b26, 0x2b171c];
+      : this.isGhost
+        ? [0x153b4f, 0x0b2233, 0x0e6380, 0x38e8ff, 0x102d40, 0x091e2c]
+        : [0x4c3034, 0x1a131c, 0x691826, 0xd97706, 0x231b26, 0x2b171c];
     for (let i = 0; i < this.rig.materials.length; i++) {
       this.rig.materials[i].color.setHex(rivalColors[i % rivalColors.length]);
     }
 
     this.chimeraHandles = this.rigBuilder.rebuild(this.rig.sockets, this.dna);
 
-    // Glowing red / crimson-gold eyes on head
+    // Glowing eyes on head (electric cyan for Ghost, golden for Prime, crimson for bot Rival)
     this.eyeMat = new THREE.MeshBasicMaterial({
-      color: this.isPrime ? 0xfbbf24 : 0xff2e4c,
+      color: this.isPrime ? 0xfbbf24 : this.isGhost ? 0x38e8ff : 0xff2e4c,
+      toneMapped: false,
+      fog: false,
     });
     const eyeGeo = new THREE.BoxGeometry(0.075, 0.055, 0.06);
     const lEye = new THREE.Mesh(eyeGeo, this.eyeMat);
@@ -252,19 +443,34 @@ export class RivalChimera {
     this.rig.headGroup.add(lEye, rEye);
     this.eyeMeshes.push(lEye, rEye);
 
-    // Ground crimson aura ring around Rival / Prime Sovereign feet
-    this.auraRingGeo = new THREE.RingGeometry(0.68, 0.96, 24);
+    // Ground aura ring (spectral cyan for Ghost, gold for Prime, crimson for bot Rival)
+    this.auraRingGeo = new THREE.RingGeometry(0.68, 0.98, 22);
     this.auraRingGeo.rotateX(-Math.PI / 2);
     this.auraRingMat = new THREE.MeshBasicMaterial({
-      color: this.isPrime ? 0xf59e0b : 0xef4444,
+      color: this.isPrime ? 0xf59e0b : this.isGhost ? 0x38e8ff : 0xef4444,
       transparent: true,
-      opacity: this.isPrime ? 0.72 : 0.48,
+      opacity: this.isPrime ? 0.72 : this.isGhost ? 0.68 : 0.48,
+      toneMapped: false,
+      fog: false,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.auraRingMesh = new THREE.Mesh(this.auraRingGeo, this.auraRingMat);
     this.auraRingMesh.position.y = 0.08;
     this.mesh.add(this.auraRingMesh);
+
+    // Floating crisp nametag sprite above Ghost Rival (immune to fog & tone mapping)
+    if (this.isGhost && this.ghostRank !== null) {
+      const tag = createGhostNametagSprite(this.ghostRank, this.ghostPlayerName);
+      this.nametagSprite = tag.sprite;
+      this.nametagTex = tag.texture;
+      this.nametagMat = tag.material;
+      // Scale inversely so nametag stays consistently legible across Rival scales
+      const inv = 1 / this.visualScale;
+      this.nametagSprite.scale.set(3.2 * inv, 0.56 * inv, 1);
+      this.nametagSprite.position.set(0, 2.38, 0);
+      this.mesh.add(this.nametagSprite);
+    }
 
     // Towering crimson-gold beacon pillar for Prime Sovereign so player spots the final showdown from afar
     if (this.isPrime) {
@@ -480,18 +686,21 @@ export class RivalChimera {
       this.chimeraHandles.swayTails[i].rotation.y = Math.sin(this.animCycle * 1.2 + i) * 0.3;
     }
 
-    // Emissive state: hit flash > telegraph > Phase 2 enrage glow > subtle dark-crimson rival sheen
+    // Emissive state: hit flash > telegraph > Phase 2 enrage > spectral cyan Ghost / crimson Rival sheen
     const mats = this.rig.materials;
     for (let i = 0; i < mats.length; i++) {
       if (this.hitFlashTimer > 0) {
         mats[i].emissive.setHex(0xffffff);
         mats[i].emissiveIntensity = 0.85;
       } else if (this.aiState === 'skill_telegraph' || this.aiState === 'telegraph') {
-        mats[i].emissive.setHex(this.isPrime ? 0xfbbf24 : 0xff2e4c);
+        mats[i].emissive.setHex(this.isPrime ? 0xfbbf24 : this.isGhost ? 0x38e8ff : 0xff2e4c);
         mats[i].emissiveIntensity = 0.55 + Math.abs(Math.sin(this.animCycle * 4)) * 0.35;
       } else if (this.phase === 2 || this.aiState === 'enrage_roar') {
         mats[i].emissive.setHex(0xdc2626);
         mats[i].emissiveIntensity = 0.42 + Math.sin(this.animCycle * 2) * 0.16;
+      } else if (this.isGhost) {
+        mats[i].emissive.setHex(0x16a3c7);
+        mats[i].emissiveIntensity = 0.28 + Math.sin(this.animCycle * 1.3) * 0.08;
       } else {
         mats[i].emissive.setHex(this.isPrime ? 0x6b1022 : 0x3b0a14);
         mats[i].emissiveIntensity = this.isPrime ? 0.24 : 0.12;
@@ -505,6 +714,8 @@ export class RivalChimera {
     this.auraRingGeo.dispose();
     this.auraRingMat.dispose();
     this.beaconMat?.dispose();
+    this.nametagTex?.dispose();
+    this.nametagMat?.dispose();
     this.eyeMat.dispose();
     for (const m of this.eyeMeshes) {
       m.geometry.dispose();

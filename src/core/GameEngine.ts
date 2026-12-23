@@ -105,6 +105,9 @@ export class GameEngine {
   private hitstopTimer = 0;
   private timeScale = 1.0;
   private readonly perfDebugEnabled: boolean;
+  private readonly testGhostEnabled: boolean;
+  private testGhostTriggered = false;
+  private readonly usedGhostIds = new Set<string>();
   private perfLogAccum = 0;
   private perfFpsFrames = 0;
 
@@ -142,7 +145,9 @@ export class GameEngine {
       window.matchMedia('(pointer: coarse)').matches;
     this.shadowFrustumExtent = this.isMobileDevice ? 36 : 52;
     this.shadowMapResolution = this.isMobileDevice ? 1024 : 2048;
-    this.perfDebugEnabled = new URLSearchParams(window.location.search).get('perf') === '1';
+    const urlParams = new URLSearchParams(window.location.search);
+    this.perfDebugEnabled = urlParams.get('perf') === '1';
+    this.testGhostEnabled = urlParams.get('testGhost') === '1';
 
     // Optimized PBR renderer: disable heavy MSAA on mobile GPUs for steady 60 FPS on iOS & Android
     this.renderer = new THREE.WebGLRenderer({
@@ -188,6 +193,8 @@ export class GameEngine {
     this.codex = new CodexManager(this.events);
     this.dailyChallenge = new DailyChallengeManager();
     this.leaderboard = new LeaderboardService();
+    // Pre-fetch Top 25 Ghost Rival pool once at startup (cached in memory, automatic local fallback)
+    void this.leaderboard.fetchGhostRivalPool();
     this.playerName = this.saveManager.getPlayerName();
     this.currentSettings = this.saveManager.loadSettings();
 
@@ -380,32 +387,41 @@ export class GameEngine {
         }
         this.infamy.addThreatFromKill(animal.tier, Boolean(animal.isBoss));
       }),
-      this.events.on('rival:defeated', ({ name, level, isPrime, mutagenPowerBonus, xpReward }) => {
-        if (this.mode !== 'playing') return;
-        this.killsCount += 1;
-        this.apexKills += 1;
-        this.infamy.markRivalDefeated(level, isPrime);
-        this.mutations.addMutagenPowerBonus(mutagenPowerBonus);
-        this.audio.setRivalEncounter(false);
-        this.dayNight.setPrimeShowdown(false);
+      this.events.on(
+        'rival:defeated',
+        ({ name, level, isPrime, isGhost, ghostPlayerName, mutagenPowerBonus, xpReward }) => {
+          if (this.mode !== 'playing') return;
+          this.killsCount += 1;
+          this.apexKills += 1;
+          this.infamy.markRivalDefeated(level, isPrime);
+          this.mutations.addMutagenPowerBonus(mutagenPowerBonus);
+          this.audio.setRivalEncounter(false);
+          this.dayNight.setPrimeShowdown(false);
 
-        if (isPrime) {
-          // Dramatic 1.2s slow-motion climax before opening the Victory Modal!
-          this.timeScale = 0.18;
-          this.victorySlowMoTimer = 1.2;
-          this.cameraRig.addTrauma(0.75);
-          this.events.emit('hud:toast', {
-            message: `👑 ${name} TUMBANG! Pulau telah ditaklukkan!`,
-            accentColor: '#fbbf24',
-          });
-        } else {
-          this.events.emit('hud:toast', {
-            message: `⚡ MUTAGEN CORE (${name}): +${mutagenPowerBonus} PWR, +${xpReward} XP & Apex DNA Orb!`,
-            accentColor: '#fbbf24',
-          });
-          this.saveCurrentRun();
-        }
-      }),
+          if (isPrime) {
+            // Dramatic 1.2s slow-motion climax before opening the Victory Modal!
+            this.timeScale = 0.18;
+            this.victorySlowMoTimer = 1.2;
+            this.cameraRig.addTrauma(0.75);
+            this.events.emit('hud:toast', {
+              message: `👑 ${name} TUMBANG! Pulau telah ditaklukkan!`,
+              accentColor: '#fbbf24',
+            });
+          } else if (isGhost) {
+            this.events.emit('hud:toast', {
+              message: `👻 Ghost ${ghostPlayerName ?? name} berhasil ditumbangkan! (+${mutagenPowerBonus} PWR +25% & Apex DNA Orb)`,
+              accentColor: '#38e8ff',
+            });
+            this.saveCurrentRun();
+          } else {
+            this.events.emit('hud:toast', {
+              message: `⚡ MUTAGEN CORE (${name}): +${mutagenPowerBonus} PWR, +${xpReward} XP & Apex DNA Orb!`,
+              accentColor: '#fbbf24',
+            });
+            this.saveCurrentRun();
+          }
+        },
+      ),
       this.events.on('player:died', () => {
         void this.handlePlayerDeath();
       }),
@@ -736,6 +752,11 @@ export class GameEngine {
     this.saveManager.clear();
     this.codex.resetRunTrackers();
     this.infamy.resetForNewRun();
+    this.usedGhostIds.clear();
+    this.testGhostTriggered = false;
+    if (this.leaderboard.getCachedGhostPool().length === 0) {
+      void this.leaderboard.fetchGhostRivalPool();
+    }
     this.currentRunSessionId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     this.survivalTime = 0;
     this.killsCount = 0;
@@ -1192,33 +1213,26 @@ export class GameEngine {
       this.survivalTime += simDt;
       this.hud.setSurvivalTime(this.survivalTime);
 
-      // Evaluate Infamy level -> spawn Rival Chimera (Lv.1..4) or Prime Sovereign (Lv.5)
+      // Optional QA showcase trigger (?testGhost=1) spawns a live Supabase Ghost Rival Lv.1 nearby
+      if (
+        this.testGhostEnabled &&
+        !this.testGhostTriggered &&
+        this.survivalTime >= 2.2 &&
+        this.leaderboard.getCachedGhostPool().length > 0 &&
+        !this.entities.getActiveRival()
+      ) {
+        this.testGhostTriggered = true;
+        this.spawnRivalEncounter(1, 20);
+      }
+
+      // Evaluate Infamy level -> spawn Ghost/Bot Rival Chimera (Lv.1..4) or Prime Sovereign (Lv.5)
       const activeRivalBefore = this.entities.getActiveRival();
       const nextRivalLv = this.infamy.update(
         simDt,
         activeRivalBefore !== null && activeRivalBefore.alive,
       );
       if (nextRivalLv !== null && !this.mutations.isPurgeModalOpen()) {
-        const spawned = this.entities.spawnRival(
-          nextRivalLv,
-          this.infamy.getWorldTier(),
-          this.player.position,
-        );
-        this.infamy.markRivalSpawned(nextRivalLv, spawned.isPrime);
-        this.dayNight.setPrimeShowdown(spawned.isPrime);
-        this.events.emit('rival:spawned', {
-          name: spawned.name,
-          title: spawned.title,
-          level: spawned.level,
-          isPrime: spawned.isPrime,
-          dna: spawned.dna,
-        });
-        this.events.emit('hud:toast', {
-          message: spawned.isPrime
-            ? '👑 FINAL SHOWDOWN: PRIME SOVEREIGN CHIMERA muncul di Altar Pusat!'
-            : `⚠ ${spawned.name} muncul memburumu! (Lihat ikon merah di Mini-Map)`,
-          accentColor: spawned.isPrime ? '#fbbf24' : '#ef4444',
-        });
+        this.spawnRivalEncounter(nextRivalLv);
       }
 
       this.autoSaveAccum += dt;
@@ -1394,6 +1408,54 @@ export class GameEngine {
     this.sunLight.position.copy(this.shadowSnappedTarget).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
     this.sunLight.shadow.camera.updateMatrixWorld();
+  }
+
+  private spawnRivalEncounter(level: number, overrideSpawnDistance?: number): void {
+    const allowGhost = level < 5 && this.currentSettings.ghostRivalsEnabled !== false;
+    const ghostSpec = allowGhost
+      ? this.leaderboard.pickGhostRival(level, this.playerName, this.usedGhostIds)
+      : null;
+    if (ghostSpec) {
+      this.usedGhostIds.add(ghostSpec.id);
+    }
+
+    const spawned = this.entities.spawnRival(
+      level,
+      this.infamy.getWorldTier(),
+      this.player.position,
+      ghostSpec,
+      overrideSpawnDistance,
+    );
+    this.infamy.markRivalSpawned(level, spawned.isPrime);
+    this.dayNight.setPrimeShowdown(spawned.isPrime);
+    this.events.emit('rival:spawned', {
+      name: spawned.name,
+      title: spawned.title,
+      level: spawned.level,
+      isPrime: spawned.isPrime,
+      dna: spawned.dna,
+      isGhost: spawned.isGhost,
+      ghostRank: spawned.ghostRank ?? undefined,
+      ghostPowerScore: spawned.ghostPowerScore || undefined,
+      ghostPlayerName: spawned.ghostPlayerName || undefined,
+    });
+
+    if (spawned.isPrime) {
+      this.events.emit('hud:toast', {
+        message: '👑 FINAL SHOWDOWN: PRIME SOVEREIGN CHIMERA muncul di Altar Pusat!',
+        accentColor: '#fbbf24',
+      });
+    } else if (spawned.isGhost) {
+      this.events.emit('hud:toast', {
+        message: `👻 GHOST RIVAL MASUK — ${spawned.ghostPlayerName} (Rank #${spawned.ghostRank} • ${spawned.ghostPowerScore} PWR)`,
+        accentColor: '#38e8ff',
+      });
+    } else {
+      this.events.emit('hud:toast', {
+        message: `⚠ ${spawned.name} muncul memburumu! (Lihat ikon merah di Mini-Map)`,
+        accentColor: '#ef4444',
+      });
+    }
   }
 
   private handleResize(): void {

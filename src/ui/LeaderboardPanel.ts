@@ -168,6 +168,7 @@ export class LeaderboardPanel {
   private readonly sfxValueEl: HTMLElement;
   private readonly voiceSliderEl: HTMLInputElement;
   private readonly voiceValueEl: HTMLElement;
+  private readonly ghostToggleBtnEl: HTMLButtonElement;
   private readonly settingsCloseBtnEl: HTMLButtonElement;
 
   private readonly gameOverOverlayEl: HTMLElement;
@@ -196,6 +197,7 @@ export class LeaderboardPanel {
     bgmVolume: 0.75,
     sfxVolume: 0.8,
     voiceVolume: 0.85,
+    ghostRivalsEnabled: true,
   };
 
   constructor(
@@ -595,7 +597,27 @@ export class LeaderboardPanel {
 
     audioGroup.append(audioHeading, bgmRow.row, sfxRow.row, voiceRow.row);
 
-    // Setting 6: Replay 30s Micro-Tutorial
+    // Setting 6: Async PvP Ghost Rival Toggle (Leaderboard vs Bot only)
+    const ghostGroup = document.createElement('div');
+    ghostGroup.className = 'setting-item setting-item--inline';
+    const ghostLabelWrap = document.createElement('div');
+    ghostLabelWrap.innerHTML =
+      '<div class="setting-label">Ghost Rival (Leaderboard)</div><div class="setting-hint">Lawan build Chimera asli pemain Global Leaderboard saat Infamy Lv.1–4</div>';
+    this.ghostToggleBtnEl = document.createElement('button');
+    this.ghostToggleBtnEl.type = 'button';
+    this.ghostToggleBtnEl.className = 'setting-toggle-btn is-on';
+    this.ghostToggleBtnEl.textContent = 'Aktif';
+    this.ghostToggleBtnEl.addEventListener('click', () => {
+      this.currentSettings = {
+        ...this.currentSettings,
+        ghostRivalsEnabled: !this.currentSettings.ghostRivalsEnabled,
+      };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
+    ghostGroup.append(ghostLabelWrap, this.ghostToggleBtnEl);
+
+    // Setting 7: Replay 30s Micro-Tutorial
     const tutorialGroup = document.createElement('div');
     tutorialGroup.className = 'setting-item setting-item--inline';
     const tutorialLabelWrap = document.createElement('div');
@@ -621,6 +643,7 @@ export class LeaderboardPanel {
       gfxGroup,
       cutGroup,
       audioGroup,
+      ghostGroup,
       tutorialGroup,
     );
     this.settingsOverlayEl.appendChild(settingsDialog);
@@ -796,6 +819,10 @@ export class LeaderboardPanel {
     const voicePct = Math.round(this.currentSettings.voiceVolume * 100);
     this.voiceSliderEl.value = `${voicePct}`;
     this.voiceValueEl.textContent = `${voicePct}%`;
+
+    const ghostOn = this.currentSettings.ghostRivalsEnabled !== false;
+    this.ghostToggleBtnEl.classList.toggle('is-on', ghostOn);
+    this.ghostToggleBtnEl.textContent = ghostOn ? 'Aktif' : 'Bot Saja';
   }
 
   showStartScreen(

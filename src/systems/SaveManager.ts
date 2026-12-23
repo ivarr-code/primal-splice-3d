@@ -24,6 +24,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   bgmVolume: 0.75,
   sfxVolume: 0.8,
   voiceVolume: 0.85,
+  ghostRivalsEnabled: true,
 };
 
 export interface SaveSnapshot {
@@ -146,6 +147,10 @@ export class SaveManager {
         bgmVolume: clampVol(parsed.bgmVolume, DEFAULT_GAME_SETTINGS.bgmVolume),
         sfxVolume: clampVol(parsed.sfxVolume, DEFAULT_GAME_SETTINGS.sfxVolume),
         voiceVolume: clampVol(parsed.voiceVolume, DEFAULT_GAME_SETTINGS.voiceVolume),
+        ghostRivalsEnabled:
+          typeof parsed.ghostRivalsEnabled === 'boolean'
+            ? parsed.ghostRivalsEnabled
+            : DEFAULT_GAME_SETTINGS.ghostRivalsEnabled,
       };
     } catch {
       return { ...DEFAULT_GAME_SETTINGS, graphicsMode: deviceDefaultGfx };
@@ -166,6 +171,7 @@ export class SaveManager {
       bgmVolume: clampVol(settings.bgmVolume),
       sfxVolume: clampVol(settings.sfxVolume),
       voiceVolume: clampVol(settings.voiceVolume),
+      ghostRivalsEnabled: settings.ghostRivalsEnabled !== false,
     };
     try {
       window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));

@@ -37,6 +37,7 @@ function lerpAngle(current: number, target: number, alpha: number): number {
 export class RivalAISystem {
   private readonly resolvedPos: Position2D = { x: 0, z: 0 };
   private preyHuntCooldown = 0;
+  private ghostTrailAccum = 0;
 
   constructor(
     private readonly entities: EntityManager,
@@ -123,6 +124,20 @@ export class RivalAISystem {
     if (player.isDead) {
       this.applyMovement(rival, 0, 0, 0, dt);
       return;
+    }
+
+    // Lightweight spectral cyan particle wisps trailing running Ghost Rivals (0 PointLights!)
+    if (rival.isGhost && rival.currentSpeed > 1.8) {
+      this.ghostTrailAccum += dt;
+      if (this.ghostTrailAccum >= 0.22) {
+        this.ghostTrailAccum = 0;
+        this.entities.spawnImpactParticles(
+          { x: rival.position.x, y: rival.position.y + 0.9, z: rival.position.z },
+          0x38e8ff,
+          2,
+          2.2,
+        );
+      }
     }
 
     // Periodic intimidating vocalization when hunting near player
@@ -233,8 +248,22 @@ export class RivalAISystem {
     for (const s of rival.skills) {
       if (s === 'cataclysm_slam' && rival.phase < 2) continue;
       if (s === 'shell_guard' && (rival.shellGuardTimer > 0 || rival.hp > rival.maxHp * 0.75)) continue;
-      if ((s === 'quake_stomp' || s === 'sovereign_roar' || s === 'cataclysm_slam') && dist > 11.5) continue;
-      if ((s === 'venom_spit' || s === 'venom_barrage' || s === 'sky_dive') && dist < 5.5) continue;
+      if (
+        (s === 'quake_stomp' ||
+          s === 'permafrost_slam' ||
+          s === 'sovereign_roar' ||
+          s === 'cataclysm_slam') &&
+        dist > 11.5
+      )
+        continue;
+      if (
+        (s === 'venom_spit' ||
+          s === 'glacial_gale' ||
+          s === 'venom_barrage' ||
+          s === 'sky_dive') &&
+        dist < 5.5
+      )
+        continue;
       candidates.push(s);
     }
     if (candidates.length === 0) return null;
@@ -266,9 +295,10 @@ export class RivalAISystem {
         break;
       case 'pounce':
         rival.telegraphTimer = 0.45;
-        this.entities.spawnAoeTelegraph(px, pz, 3.4, 0.48, 0xf97316);
+        this.entities.spawnAoeTelegraph(px, pz, 3.4, 0.48, rival.isGhost ? 0x38e8ff : 0xf97316);
         break;
       case 'venom_spit':
+      case 'glacial_gale':
       case 'venom_barrage':
         rival.telegraphTimer = 0.5;
         break;
@@ -276,7 +306,19 @@ export class RivalAISystem {
         rival.telegraphTimer = 0.8;
         rival.skillTargetX = rival.position.x;
         rival.skillTargetZ = rival.position.z;
-        this.entities.spawnAoeTelegraph(rival.position.x, rival.position.z, 5.8, 0.8, 0xef4444);
+        this.entities.spawnAoeTelegraph(
+          rival.position.x,
+          rival.position.z,
+          5.8,
+          0.8,
+          rival.isGhost ? 0x38e8ff : 0xef4444,
+        );
+        break;
+      case 'permafrost_slam':
+        rival.telegraphTimer = 0.82;
+        rival.skillTargetX = rival.position.x;
+        rival.skillTargetZ = rival.position.z;
+        this.entities.spawnAoeTelegraph(rival.position.x, rival.position.z, 6.0, 0.82, 0x38e8ff);
         break;
       case 'sovereign_roar':
         rival.telegraphTimer = 0.75;
@@ -349,9 +391,39 @@ export class RivalAISystem {
           dirZ,
           20,
           22,
-          0xa855f7,
+          rival.isGhost ? 0x38e8ff : 0xa855f7,
           (hx, hz) => hooks.onRivalProjectileHitPlayer(rival, Math.round(rival.attack * 0.95), hx, hz),
         );
+        rival.aiState = 'hunt';
+        break;
+      }
+
+      case 'glacial_gale': {
+        rival.triggerLungeVisual();
+        this.entities.spawnEnemyProjectile(
+          rival.position,
+          dirX,
+          dirZ,
+          23,
+          24,
+          0x38e8ff,
+          (hx, hz) => {
+            hooks.onRivalProjectileHitPlayer(rival, Math.round(rival.attack * 1.05), hx, hz);
+            this.entities.spawnImpactParticles(
+              { x: hx, y: getHeight(hx, hz) + 0.9, z: hz },
+              0x7dd3fc,
+              12,
+              5.8,
+            );
+          },
+        );
+        rival.aiState = 'hunt';
+        break;
+      }
+
+      case 'permafrost_slam': {
+        rival.triggerLungeVisual();
+        hooks.onRivalAoeDetonate(rival, rival.skillTargetX, rival.skillTargetZ, 6.0, 1.4, 0x38e8ff, 15.5);
         rival.aiState = 'hunt';
         break;
       }

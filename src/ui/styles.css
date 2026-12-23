@@ -628,7 +628,7 @@ body,
   display: none;
   flex-direction: column;
   gap: 5px;
-  width: min(500px, 48vw);
+  width: min(410px, 36vw);
   padding: 8px 13px;
   border-color: rgba(249, 115, 22, 0.72);
   background: rgba(14, 12, 22, 0.84);
@@ -3900,4 +3900,28 @@ body,
   .hud-toast-stack {
     max-width: min(300px, 38vw);
   }
+}
+
+/* ================================================================
+   Phase 15: Spectral Ghost Rival (Async PvP) Boss HP Bar Theme
+   ================================================================ */
+.hud-boss-bar.is-ghost {
+  border-color: rgba(56, 232, 255, 0.78);
+  background: linear-gradient(180deg, rgba(6, 24, 38, 0.92), rgba(7, 15, 26, 0.94));
+  box-shadow: 0 8px 26px rgba(56, 232, 255, 0.22);
+}
+
+.hud-boss-bar.is-ghost .boss-tag {
+  background: linear-gradient(135deg, #0ea5e9, #38e8ff);
+  color: #041521;
+  font-weight: 900;
+}
+
+.hud-boss-bar.is-ghost .boss-name {
+  color: #e0faff;
+}
+
+.hud-boss-bar.is-ghost .boss-hp-fill {
+  background: linear-gradient(90deg, #0284c7, #22d3ee 55%, #7df9ff);
+  box-shadow: 0 0 10px rgba(56, 232, 255, 0.55);
 }

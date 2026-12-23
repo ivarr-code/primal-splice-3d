@@ -23,6 +23,7 @@ export interface GameSettings {
   readonly bgmVolume: number;
   readonly sfxVolume: number;
   readonly voiceVolume: number;
+  readonly ghostRivalsEnabled: boolean;
 }
 
 export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
@@ -218,6 +219,10 @@ export interface GameEventMap {
     level: number;
     isPrime: boolean;
     dna: readonly AnimalData[];
+    isGhost?: boolean;
+    ghostRank?: number;
+    ghostPowerScore?: number;
+    ghostPlayerName?: string;
   };
   'rival:defeated': {
     name: string;
@@ -226,6 +231,9 @@ export interface GameEventMap {
     mutagenPowerBonus: number;
     xpReward: number;
     worldPos: WorldPoint;
+    isGhost?: boolean;
+    ghostRank?: number;
+    ghostPlayerName?: string;
   };
   'prime:phaseTwo': {
     name: string;

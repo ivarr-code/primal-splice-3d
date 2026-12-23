@@ -1289,25 +1289,41 @@ export class CombatSystem {
     const name = rival.name;
     const level = rival.level;
     const isPrime = rival.isPrime;
+    const isGhost = rival.isGhost;
+    const ghostRank = rival.ghostRank ?? undefined;
+    const ghostPlayerName = rival.ghostPlayerName || undefined;
     const mutagenBonus = rival.mutagenPowerBonus;
     const xpReward = rival.xpReward;
     const dominant = rival.dominantSpecies;
 
     this.player.addXp(xpReward);
     if (!isPrime) {
-      // Mutagen Core reward: +35% HP heal + Apex DNA Orb drop + golden explosion
+      // Mutagen Core reward: +35% HP heal + Apex DNA Orb drop + golden/spectral explosion
       this.player.heal(Math.round(this.player.maxHp * 0.35));
       this.entities.spawnDnaOrb(dominant, dropX, dropZ, true);
     }
 
-    this.entities.spawnImpactParticles({ x: dropX, y: dropY + 1.5, z: dropZ }, 0xfbbf24, 32, 9.5);
-    this.entities.spawnImpactParticles({ x: dropX, y: dropY + 1.5, z: dropZ }, 0xef4444, 24, 8.2);
+    this.entities.spawnImpactParticles(
+      { x: dropX, y: dropY + 1.5, z: dropZ },
+      isGhost ? 0x38e8ff : 0xfbbf24,
+      32,
+      9.5,
+    );
+    this.entities.spawnImpactParticles(
+      { x: dropX, y: dropY + 1.5, z: dropZ },
+      isGhost ? 0xe0faff : 0xef4444,
+      24,
+      8.2,
+    );
     this.entities.removeRival();
 
     this.events.emit('rival:defeated', {
       name,
       level,
       isPrime,
+      isGhost,
+      ghostRank,
+      ghostPlayerName,
       mutagenPowerBonus: mutagenBonus,
       xpReward,
       worldPos: { x: dropX, y: dropY, z: dropZ },

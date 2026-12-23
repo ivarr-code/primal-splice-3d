@@ -75,7 +75,10 @@ export class AudioSystem {
         this.music.setNightMode(isNight);
       }),
       this.events.on('codex:unlock', ({ kind }) => this.playCodexUnlockChime(kind === 'achievement')),
-      this.events.on('rival:spawned', ({ isPrime }) => this.playRivalSpawnHorn(isPrime)),
+      this.events.on('rival:spawned', ({ isPrime, isGhost }) => {
+        if (isGhost) this.playGhostRivalSpawn();
+        else this.playRivalSpawnHorn(isPrime);
+      }),
       this.events.on('rival:defeated', ({ isPrime }) => {
         if (isPrime) this.playPrimeVictoryFanfare();
         else this.playBossVictoryFanfare();
@@ -555,6 +558,16 @@ export class AudioSystem {
     } else if (isIce) {
       this.playTone('triangle', 1120, 380, 0.28, 0.18, 0.02);
     }
+  }
+
+  private playGhostRivalSpawn(): void {
+    if (!this.canPlay()) return;
+    // Ethereal spectral synth shimmer + crystalline descending chime + subtle sub whoosh
+    this.playTone('sine', 196, 130.81, 0.72, 0.3, 0);
+    this.playTone('triangle', 587.33, 880, 0.42, 0.18, 0.05);
+    this.playTone('sine', 1174.66, 987.77, 0.48, 0.16, 0.16);
+    this.playTone('triangle', 1567.98, 1318.5, 0.55, 0.12, 0.28);
+    this.playNoiseBurst(0.42, 2600, 620, 0.16, 'bandpass');
   }
 
   private playRivalSpawnHorn(isPrime: boolean): void {

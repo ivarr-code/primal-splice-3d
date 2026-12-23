@@ -1,12 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { ANIMAL_BY_ID, type AnimalId } from '../data/animals';
+import { ANIMAL_BY_ID, type AnimalId, type SpeciesId } from '../data/animals';
 import { getSupabaseClient } from '../core/supabaseClient';
 
 export const LEADERBOARD_STORAGE_KEY = 'primal_splice_leaderboard_v1';
 export const MAX_LEADERBOARD_ENTRIES = 10;
+export const MAX_GHOST_POOL_ENTRIES = 25;
 const SUPABASE_TABLE = 'primal_splice_leaderboard';
 
 export type LeaderboardSource = 'global' | 'local';
+
+export interface GhostRivalCandidate {
+  readonly id: string;
+  readonly rank: number;
+  readonly playerName: string;
+  readonly powerScore: number;
+  readonly dnaIds: readonly SpeciesId[];
+  readonly source: LeaderboardSource;
+  readonly isShadowSelf?: boolean;
+}
 
 export interface LeaderboardEntry {
   readonly id: string;
@@ -281,8 +292,18 @@ export class SupabaseLeaderboardAdapter implements ILeaderboardAdapter {
   }
 }
 
+function normalizeComparableName(raw: string): string {
+  // Strip optional [D] / [WT2] tags when comparing player identity
+  return raw
+    .replace(/\s*\[(D|WT\d+)\]/gi, '')
+    .trim()
+    .toLowerCase();
+}
+
 export class LeaderboardService {
   private readonly submittedSessions = new Map<string, Promise<SubmitRunResult>>();
+  private ghostPoolCache: GhostRivalCandidate[] | null = null;
+  private ghostPoolPromise: Promise<GhostRivalCandidate[]> | null = null;
 
   constructor(
     private readonly adapter: ILeaderboardAdapter = new SupabaseLeaderboardAdapter(),
@@ -290,6 +311,119 @@ export class LeaderboardService {
 
   getTop10(): Promise<LeaderboardFetchResult> {
     return this.adapter.getTopEntries(MAX_LEADERBOARD_ENTRIES);
+  }
+
+  /**
+   * Fetches up to Top 25 entries from Supabase (with automatic localStorage fallback),
+   * sanitizes valid playable DNA loadouts, and caches the Ghost Rival pool for the session.
+   */
+  async fetchGhostRivalPool(forceRefresh = false): Promise<GhostRivalCandidate[]> {
+    if (!forceRefresh && this.ghostPoolCache !== null) {
+      return this.ghostPoolCache;
+    }
+    if (!forceRefresh && this.ghostPoolPromise) {
+      return this.ghostPoolPromise;
+    }
+
+    const req = this.adapter
+      .getTopEntries(MAX_GHOST_POOL_ENTRIES)
+      .then((res) => {
+        const validPool: GhostRivalCandidate[] = [];
+        for (let i = 0; i < res.entries.length; i++) {
+          const entry = res.entries[i];
+          const cleanSpecies: SpeciesId[] = [];
+          for (const id of entry.dnaIds) {
+            const def = ANIMAL_BY_ID[id];
+            if (def && !def.isBoss && !cleanSpecies.includes(id as SpeciesId) && cleanSpecies.length < 5) {
+              cleanSpecies.push(id as SpeciesId);
+            }
+          }
+          // Skip entries with empty/invalid DNA loadouts
+          if (cleanSpecies.length === 0) continue;
+
+          validPool.push({
+            id: entry.id,
+            rank: i + 1,
+            playerName: entry.playerName,
+            powerScore: entry.powerScore,
+            dnaIds: cleanSpecies,
+            source: res.source,
+          });
+        }
+        this.ghostPoolCache = validPool;
+        this.ghostPoolPromise = null;
+        return validPool;
+      })
+      .catch(() => {
+        this.ghostPoolPromise = null;
+        return this.ghostPoolCache ?? [];
+      });
+
+    this.ghostPoolPromise = req;
+    return req;
+  }
+
+  getCachedGhostPool(): readonly GhostRivalCandidate[] {
+    return this.ghostPoolCache ?? [];
+  }
+
+  /**
+   * Selects an authentic leaderboard Ghost Rival scaled to Infamy level 1..4:
+   * - Lv.1-2: mid/lower half of the pool; Lv.3-4: Top 1-5 elite ranks
+   * - Prioritizes distinct players; falls back to "Bayangan [Nama]" Shadow Self if leaderboard is sparse
+   * - Returns null if pool is empty (caller falls back seamlessly to standard bot Rival)
+   */
+  pickGhostRival(
+    level: number,
+    currentPlayerName: string,
+    usedIds: ReadonlySet<string>,
+  ): GhostRivalCandidate | null {
+    if (level < 1 || level >= 5) return null;
+    const pool = this.ghostPoolCache;
+    if (!pool || pool.length === 0) return null;
+
+    const myNorm = normalizeComparableName(sanitizePlayerName(currentPlayerName));
+
+    const filterUnused = (list: GhostRivalCandidate[]): GhostRivalCandidate[] => {
+      const fresh = list.filter((g) => !usedIds.has(g.id));
+      return fresh.length > 0 ? fresh : list;
+    };
+
+    const others = pool.filter((g) => normalizeComparableName(g.playerName) !== myNorm);
+    const selfs = pool.filter((g) => normalizeComparableName(g.playerName) === myNorm);
+
+    const pickByRankBracket = (candidates: GhostRivalCandidate[]): GhostRivalCandidate => {
+      const n = candidates.length;
+      if (n <= 1) return candidates[0];
+
+      if (level >= 3) {
+        // Elite Top 1..5 bracket for Lv.3-4
+        const topEnd = Math.min(5, n);
+        return candidates[Math.floor(Math.random() * topEnd)];
+      }
+      // Mid-to-lower bracket for Lv.1-2 so escalation feels natural
+      const lowStart = Math.min(n - 1, Math.floor(n * 0.35));
+      const span = Math.max(1, n - lowStart);
+      return candidates[lowStart + Math.floor(Math.random() * span)];
+    };
+
+    if (others.length > 0) {
+      const eligible = filterUnused(others);
+      return pickByRankBracket(eligible);
+    }
+
+    if (selfs.length > 0) {
+      const eligible = filterUnused(selfs);
+      const chosen = pickByRankBracket(eligible);
+      const cleanBase = chosen.playerName.replace(/\s*\[(D|WT\d+)\]/gi, '').trim() || 'Survivor';
+      return {
+        ...chosen,
+        playerName: `Bayangan ${cleanBase}`,
+        isShadowSelf: true,
+      };
+    }
+
+    return null;
   }
 
   /** Submits a completed run with anti-double-submit protection per Game Over session. */

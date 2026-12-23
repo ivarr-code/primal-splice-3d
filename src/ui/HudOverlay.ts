@@ -763,26 +763,35 @@ export class HudOverlay {
     if (rival && rival.alive) {
       const pct = Math.max(0, Math.min(100, (rival.hp / Math.max(1, rival.maxHp)) * 100));
       const widthStr = `${pct.toFixed(1)}%`;
-      this.bossBarEl.classList.remove('is-purple');
-      this.bossBarEl.classList.toggle('is-rival', !rival.isPrime);
+      this.bossBarEl.classList.remove('is-purple', 'is-ice');
+      this.bossBarEl.classList.toggle('is-rival', !rival.isPrime && !rival.isGhost);
+      this.bossBarEl.classList.toggle('is-ghost', rival.isGhost);
       this.bossBarEl.classList.toggle('is-prime', rival.isPrime);
       this.bossTagEl.textContent = rival.isPrime
         ? rival.phase === 2
           ? 'PHASE II'
           : 'PHASE I'
-        : `RIVAL LV.${rival.level}`;
-      this.bossNameEl.textContent = rival.name;
+        : rival.isGhost
+          ? `GHOST #${rival.ghostRank ?? '?'}`
+          : `RIVAL LV.${rival.level}`;
+      this.bossNameEl.textContent = rival.isGhost
+        ? `${rival.ghostPlayerName} • ${rival.ghostPowerScore} PWR`
+        : rival.name;
       this.bossHpTextEl.textContent = `${Math.ceil(rival.hp)} / ${rival.maxHp}`;
       this.bossHpFillEl.style.width = widthStr;
       this.bossHpTrailEl.style.width = widthStr;
 
-      // Render compact Rival DNA badges
+      // Render compact Rival / Ghost DNA badges
       if (this.bossDnaRowEl.dataset.uid !== String(rival.uid)) {
         this.bossDnaRowEl.dataset.uid = String(rival.uid);
         this.bossDnaRowEl.innerHTML = rival.dna
           .map((d) => {
             const bg = hexToCss(d.color);
-            const border = rival.isPrime ? '#fbbf24' : hexToCss(TIER_COLORS[d.tier]);
+            const border = rival.isPrime
+              ? '#fbbf24'
+              : rival.isGhost
+                ? '#38e8ff'
+                : hexToCss(TIER_COLORS[d.tier]);
             return `<span class="boss-dna-chip" style="background:${bg};border-color:${border}" title="${d.name}">${d.iconCode}</span>`;
           })
           .join('');
@@ -793,7 +802,7 @@ export class HudOverlay {
     }
 
     if (!boss || !boss.alive) {
-      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-prime', 'is-ice');
+      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-ghost', 'is-prime', 'is-ice');
       this.bossDnaRowEl.hidden = true;
       return;
     }
@@ -802,7 +811,7 @@ export class HudOverlay {
     const widthStr = `${pct.toFixed(1)}%`;
     const isEmperor = boss.data.id === 'boss_emperor_scorpion';
     const isMammoth = boss.data.id === 'boss_frost_mammoth';
-    this.bossBarEl.classList.remove('is-rival', 'is-prime');
+    this.bossBarEl.classList.remove('is-rival', 'is-ghost', 'is-prime');
     this.bossBarEl.classList.toggle('is-purple', isEmperor);
     this.bossBarEl.classList.toggle('is-ice', isMammoth);
     this.bossTagEl.textContent = 'BOSS';
@@ -1164,19 +1173,23 @@ export class HudOverlay {
       ctx.stroke();
     }
 
-    // Active Rival Chimera / Prime Sovereign pulsing crimson skull/crown marker
+    // Active Ghost Rival (spectral cyan) / Bot Rival (crimson) / Prime Sovereign (gold) pulsing marker
     if (rival && rival.alive) {
       const rx = cx + rival.position.x * scale;
       const ry = cy + rival.position.z * scale;
       const pulse = 5.4 + Math.sin(elapsed * 8) * 1.4;
       ctx.beginPath();
       ctx.arc(rx, ry, pulse + 1.8, 0, Math.PI * 2);
-      ctx.fillStyle = rival.isPrime ? 'rgba(251, 191, 36, 0.35)' : 'rgba(239, 68, 68, 0.35)';
+      ctx.fillStyle = rival.isPrime
+        ? 'rgba(251, 191, 36, 0.35)'
+        : rival.isGhost
+          ? 'rgba(56, 232, 255, 0.42)'
+          : 'rgba(239, 68, 68, 0.35)';
       ctx.fill();
 
       ctx.beginPath();
       ctx.arc(rx, ry, 4.4, 0, Math.PI * 2);
-      ctx.fillStyle = rival.isPrime ? '#fbbf24' : '#ef4444';
+      ctx.fillStyle = rival.isPrime ? '#fbbf24' : rival.isGhost ? '#38e8ff' : '#ef4444';
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.6;

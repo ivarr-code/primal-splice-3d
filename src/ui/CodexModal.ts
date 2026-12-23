@@ -406,7 +406,8 @@ export class CodexModal {
         </div>
         <div class="codex-detail-stats">
           <span>Total Dikalahkan: <strong>${isPrime ? state.endgame.primeDefeated : state.endgame.rivalDefeated}</strong></span>
-          <span>Hadiah: <strong>${isPrime ? 'Victory & Endless Loop World Tier' : 'Mutagen Core + Apex DNA Orb'}</strong></span>
+          ${!isPrime ? `<span>Ghost Rival: <strong>${state.endgame.ghostDefeated}</strong></span>` : ''}
+          <span>Hadiah: <strong>${isPrime ? 'Victory & Endless Loop World Tier' : 'Mutagen Core (+25% Ghost) + Apex DNA Orb'}</strong></span>
         </div>
       `;
       this.detailEl.classList.add('is-visible');

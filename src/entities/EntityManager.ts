@@ -24,6 +24,7 @@ import { RUIN_CLUSTERS } from '../world/WorldGenerator';
 import { Animal } from './Animal';
 import { DnaOrb } from './DnaOrb';
 import { RivalChimera } from './RivalChimera';
+import type { GhostRivalCandidate } from '../systems/LeaderboardService';
 import {
   getWorldTierAttackMultiplier,
   getWorldTierHpMultiplier,
@@ -229,8 +230,14 @@ export class EntityManager {
     this.populateInitialWildlife(playerPos);
   }
 
-  /** Spawns a Rival Chimera (Lv.1..4) 70-95u away or Prime Sovereign (Lv.5) near the center altar. */
-  spawnRival(level: number, worldTier: number, playerPos: THREE.Vector3): RivalChimera {
+  /** Spawns a Rival / Ghost Rival (Lv.1..4) 70-95u away or Prime Sovereign (Lv.5) near center altar. */
+  spawnRival(
+    level: number,
+    worldTier: number,
+    playerPos: THREE.Vector3,
+    ghostSpec: GhostRivalCandidate | null = null,
+    overrideSpawnDistance?: number,
+  ): RivalChimera {
     this.removeRival();
     const isPrime = level >= 5;
     let spawnX = 0;
@@ -247,6 +254,10 @@ export class EntityManager {
         spawnX = 0;
         spawnZ = -6;
       }
+    } else if (overrideSpawnDistance !== undefined) {
+      // Deterministic visible spawn directly north (-Z) of player for QA / showcase testing
+      spawnX = playerPos.x;
+      spawnZ = playerPos.z - overrideSpawnDistance;
     } else {
       let found = false;
       for (let i = 0; i < 36; i++) {
@@ -269,7 +280,7 @@ export class EntityManager {
       }
     }
 
-    const rival = new RivalChimera(level, worldTier, spawnX, spawnZ, this.assets);
+    const rival = new RivalChimera(level, worldTier, spawnX, spawnZ, this.assets, ghostSpec);
     if (this.extraEnemyHpMultiplier > 1.01) {
       const scaledMax = Math.round(rival.maxHp * this.extraEnemyHpMultiplier);
       (rival as { maxHp: number }).maxHp = scaledMax;
@@ -279,7 +290,7 @@ export class EntityManager {
     this.root.add(rival.mesh);
     this.spawnImpactParticles(
       { x: spawnX, y: rival.position.y + 1.5, z: spawnZ },
-      isPrime ? 0xfbbf24 : 0xef4444,
+      isPrime ? 0xfbbf24 : rival.isGhost ? 0x38e8ff : 0xef4444,
       28,
       8.5,
     );
