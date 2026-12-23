@@ -23,8 +23,18 @@ function lerpAngle(current: number, target: number, alpha: number): number {
 const PLAYER_INVULN_DURATION = 0.4;
 const PLAYER_REGEN_DELAY = 6.0;
 const PLAYER_REGEN_RATE = 5.5;
-const PLAYER_ATTACK_COOLDOWN = 0.36;
+const PLAYER_ATTACK_COOLDOWN = 0.24;
 const PLAYER_ATTACK_ANIM_DURATION = 0.24;
+const STAMINA_BASE_REGEN_RATE = 30.0;
+const STAMINA_NORMAL_DELAY = 0.6;
+const STAMINA_EXHAUSTED_DELAY = 1.15;
+const DODGE_DURATION = 0.36;
+const DODGE_COOLDOWN = 0.45;
+const DODGE_IFRAME_START = 0.03;
+const DODGE_IFRAME_END = 0.27;
+export const DODGE_STAMINA_COST = 24;
+
+export type AttackAnimVariant = 1 | 2 | 3 | 4;
 
 export type CutscenePoseMode = 'none' | 'showcase' | 'agony' | 'roar';
 
@@ -112,6 +122,11 @@ export class Player {
   moveSpeed = 10.5;
   maxHp = 100;
   hp = 100;
+  maxStamina = 100;
+  stamina = 100;
+  staminaRegenMult = 1.0;
+  dominantArmColor = 0x5eead4;
+  isExhausted = false;
   xp = 0;
   attackDamage = 20;
   attackStyle: MutationAttackStyle = 'human';
@@ -167,6 +182,8 @@ export class Player {
   private timeSinceCombat = PLAYER_REGEN_DELAY;
   private attackCooldownTimer = 0;
   private attackAnimTimer = 0;
+  private attackAnimDuration = PLAYER_ATTACK_ANIM_DURATION;
+  private attackVariant: AttackAnimVariant = 1;
   private hitFlashTimer = 0;
   private evolutionGlowTimer = 0;
   private evolutionGlowColor = 0x5eead4;
@@ -174,7 +191,16 @@ export class Player {
   private stealthTimer = 0;
   private attackBuffTimer = 0;
   private attackBuffBonus = 0;
+  private counterAuraActive = false;
   private dashTimer = 0;
+  private dodgeTimer = 0;
+  private dodgeElapsed = 0;
+  private dodgeCooldownTimer = 0;
+  private readonly dodgeVel = new THREE.Vector2();
+  private staminaRegenDelayTimer = 0;
+  private lastEmittedStamina = -1;
+  private lastEmittedMaxStamina = -1;
+  private lastEmittedExhausted = false;
   private tailWhipTimer = 0;
   private leapTimer = 0;
   private leapDuration = 0;
@@ -220,8 +246,29 @@ export class Player {
     return this.leapTimer > 0;
   }
 
+  get isDodging(): boolean {
+    return this.dodgeTimer > 0;
+  }
+
+  /** True strictly inside the 0.03s–0.27s Dodge-Roll Invincibility Frame window! */
+  get isInDodgeIFrame(): boolean {
+    return (
+      this.dodgeTimer > 0 &&
+      this.dodgeElapsed >= DODGE_IFRAME_START &&
+      this.dodgeElapsed <= DODGE_IFRAME_END
+    );
+  }
+
+  get dodgeCooldownRemaining(): number {
+    return this.dodgeCooldownTimer;
+  }
+
+  get dodgeCooldownTotal(): number {
+    return DODGE_COOLDOWN;
+  }
+
   get isMovingOnGround(): boolean {
-    return !this.isDead && !this.isLeaping && this.currentSpeedRatio > 0.25;
+    return !this.isDead && !this.isLeaping && !this.isDodging && this.currentSpeedRatio > 0.25;
   }
 
   get waterDepth(): number {
@@ -329,6 +376,11 @@ export class Player {
   applyComputedStats(stats: ComputedPlayerStats): void {
     const prevMax = this.maxHp;
     this.maxHp = stats.maxHp;
+    this.maxStamina = stats.maxStamina ?? 100;
+    this.staminaRegenMult = stats.staminaRegenMult ?? 1.0;
+    this.dominantArmColor = stats.dominantArmColor ?? 0x5eead4;
+    this.stamina = Math.min(this.maxStamina, this.stamina);
+    this.emitStaminaState(true);
     this.attackDamage = stats.attack;
     this.moveSpeed = stats.speed;
     this.armor = stats.armor;
@@ -445,20 +497,90 @@ export class Player {
     this.timeSinceCombat = 0;
   }
 
-  tryStartAttack(aimYaw?: number): boolean {
-    if (this.isDead || this.attackCooldownTimer > 0 || this.isLeaping) return false;
-    this.attackCooldownTimer = PLAYER_ATTACK_COOLDOWN;
-    this.attackAnimTimer = PLAYER_ATTACK_ANIM_DURATION;
+  setCounterAura(active: boolean): void {
+    this.counterAuraActive = active;
+  }
+
+  canSpendStamina(cost: number): boolean {
+    if (cost <= 0) return true;
+    return !this.isExhausted && this.stamina >= cost * 0.5 && this.stamina > 0.5;
+  }
+
+  spendStamina(cost: number): boolean {
+    if (cost <= 0) return true;
+    if (this.isExhausted || this.stamina <= 0.5) return false;
+    this.stamina = Math.max(0, this.stamina - cost);
+    if (this.stamina <= 0.01) {
+      this.stamina = 0;
+      this.isExhausted = true;
+      this.staminaRegenDelayTimer = STAMINA_EXHAUSTED_DELAY;
+    } else {
+      this.staminaRegenDelayTimer = Math.max(this.staminaRegenDelayTimer, STAMINA_NORMAL_DELAY);
+    }
+    this.emitStaminaState(false);
+    return true;
+  }
+
+  restoreStamina(amount: number): void {
+    if (amount <= 0) return;
+    this.stamina = Math.min(this.maxStamina, this.stamina + amount);
+    if (this.stamina > 10) {
+      this.isExhausted = false;
+      this.staminaRegenDelayTimer = 0;
+    }
+    this.emitStaminaState(false);
+  }
+
+  /** Initiates a posture-adaptive Dodge-Roll with 0.03s–0.27s i-frames. */
+  tryStartDodge(dirX: number, dirZ: number): boolean {
+    if (this.isDead || this.isDodging || this.isLeaping || this.dodgeCooldownTimer > 0) {
+      return false;
+    }
+    if (!this.spendStamina(DODGE_STAMINA_COST)) return false;
+
+    const len = Math.hypot(dirX, dirZ);
+    const nx = len > 1e-4 ? dirX / len : Math.sin(this._facingYaw);
+    const nz = len > 1e-4 ? dirZ / len : Math.cos(this._facingYaw);
+
+    const dodgeSpeed = Math.max(15.8, this.moveSpeed * 1.65);
+    this.dodgeVel.set(nx * dodgeSpeed, nz * dodgeSpeed);
+    this.dodgeTimer = DODGE_DURATION;
+    this.dodgeElapsed = 0;
+    this.dodgeCooldownTimer = DODGE_COOLDOWN;
+    this._facingYaw = Math.atan2(nx, nz);
+    // Cancel attack anim cleanly on dodge-cancel
+    this.attackAnimTimer = 0;
+    this.dashTimer = 0;
+    this.timeSinceCombat = 0;
+    return true;
+  }
+
+  tryStartAttack(
+    aimYaw?: number,
+    variant: AttackAnimVariant = 1,
+    cooldown = PLAYER_ATTACK_COOLDOWN,
+    animDuration = PLAYER_ATTACK_ANIM_DURATION,
+    lungeSpeed = 0,
+  ): boolean {
+    if (this.isDead || this.attackCooldownTimer > 0 || this.isLeaping || this.isDodging) return false;
+    this.attackCooldownTimer = cooldown;
+    this.attackAnimDuration = animDuration;
+    this.attackAnimTimer = animDuration;
+    this.attackVariant = variant;
     this.timeSinceCombat = 0;
 
     if (aimYaw !== undefined) {
       this._facingYaw = aimYaw;
     }
+    if (lungeSpeed > 0) {
+      this.dashVel.set(Math.sin(this._facingYaw) * lungeSpeed, Math.cos(this._facingYaw) * lungeSpeed);
+      this.dashTimer = 0.13;
+    }
     return true;
   }
 
   takeDamage(amount: number, dirX: number, dirZ: number, knockbackForce: number): number {
-    if (this.isDead || this.invulnTimer > 0) return 0;
+    if (this.isDead || this.invulnTimer > 0 || this.isInDodgeIFrame) return 0;
 
     let mitigated = amount * (1 - this.armor);
     if (this.shellGuardTimer > 0) {
@@ -518,6 +640,14 @@ export class Player {
     this.setStealthVisual(false);
     this.cutscenePose = 'none';
     this.dashTimer = 0;
+    this.dodgeTimer = 0;
+    this.dodgeElapsed = 0;
+    this.dodgeCooldownTimer = 0;
+    this.stamina = this.maxStamina;
+    this.isExhausted = false;
+    this.staminaRegenDelayTimer = 0;
+    this.counterAuraActive = false;
+    this.emitStaminaState(true);
     this.leapTimer = 0;
     this.onLeapLanded = null;
     this.attackCooldownTimer = 0;
@@ -567,6 +697,14 @@ export class Player {
     this.setStealthVisual(false);
     this.cutscenePose = 'none';
     this.dashTimer = 0;
+    this.dodgeTimer = 0;
+    this.dodgeElapsed = 0;
+    this.dodgeCooldownTimer = 0;
+    this.stamina = this.maxStamina;
+    this.isExhausted = false;
+    this.staminaRegenDelayTimer = 0;
+    this.counterAuraActive = false;
+    this.emitStaminaState(true);
     this.leapTimer = 0;
     this.onLeapLanded = null;
     this.attackCooldownTimer = 0;
@@ -640,7 +778,28 @@ export class Player {
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
     if (this.attackCooldownTimer > 0) this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - dt);
     if (this.attackAnimTimer > 0) this.attackAnimTimer = Math.max(0, this.attackAnimTimer - dt);
+    if (this.dodgeCooldownTimer > 0) this.dodgeCooldownTimer = Math.max(0, this.dodgeCooldownTimer - dt);
+    if (this.dodgeTimer > 0) {
+      this.dodgeElapsed += dt;
+      this.dodgeTimer = Math.max(0, this.dodgeTimer - dt);
+    }
     if (this.hitFlashTimer > 0) this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+
+    // Stamina recovery with 0.6s normal delay / 1.15s exhausted delay
+    if (!this.isDead && !this.isDodging) {
+      if (this.staminaRegenDelayTimer > 0) {
+        this.staminaRegenDelayTimer = Math.max(0, this.staminaRegenDelayTimer - dt);
+      } else if (this.stamina < this.maxStamina) {
+        this.stamina = Math.min(
+          this.maxStamina,
+          this.stamina + STAMINA_BASE_REGEN_RATE * this.staminaRegenMult * dt,
+        );
+        if (this.isExhausted && this.stamina >= this.maxStamina * 0.25) {
+          this.isExhausted = false;
+        }
+        this.emitStaminaState(false);
+      }
+    }
     if (this.evolutionGlowTimer > 0) this.evolutionGlowTimer = Math.max(0, this.evolutionGlowTimer - dt);
     if (this.tailWhipTimer > 0) this.tailWhipTimer = Math.max(0, this.tailWhipTimer - dt);
     if (this.attackBuffTimer > 0) {
@@ -737,6 +896,7 @@ export class Player {
       worldMoveZ /= inputMag;
     }
     const clampedMag = Math.min(1, inputMag);
+    const isDodging = this.dodgeTimer > 0;
     const isDashing = this.dashTimer > 0;
     const hasKnockback = this.knockbackVel.lengthSq() > 0.01;
 
@@ -751,7 +911,7 @@ export class Player {
     const slipperyIce = onIce && !this.coldResist;
     const hasIceGlide = slipperyIce && this.iceVel.lengthSq() > 0.04;
 
-    if (clampedMag > 0.01 || isDashing || hasKnockback || hasIceGlide) {
+    if (clampedMag > 0.01 || isDodging || isDashing || hasKnockback || hasIceGlide) {
       const moveScale = this.attackAnimTimer > 0.12 ? 0.65 : 1.0;
       const stealthSpeedMult = this.stealthTimer > 0 ? 1.22 : 1.0;
       const coldSpeedMult = this.coldLevel >= 99.5 ? 0.85 : 1.0;
@@ -764,17 +924,23 @@ export class Player {
             : 0.82
           : 1.0;
 
-      const desiredVx = isDashing
-        ? this.dashVel.x
-        : worldMoveX * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
-      const desiredVz = isDashing
-        ? this.dashVel.y
-        : worldMoveZ * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
+      // Dodge speed tapers gracefully near the end of the 0.36s roll
+      const dodgeT = isDodging ? 1 - this.dodgeTimer / DODGE_DURATION : 0;
+      const dodgeCurve = 1.0 - dodgeT * 0.42;
+      const desiredVx = isDodging
+        ? this.dodgeVel.x * dodgeCurve
+        : isDashing
+          ? this.dashVel.x
+          : worldMoveX * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
+      const desiredVz = isDodging
+        ? this.dodgeVel.y * dodgeCurve
+        : isDashing
+          ? this.dashVel.y
+          : worldMoveZ * this.moveSpeed * moveScale * waterSpeedMult * stealthSpeedMult * coldSpeedMult * snowSynergyMult;
 
       let vx: number;
       let vz: number;
-      if (slipperyIce && !isDashing) {
-        // Gentle icy drift inertia on frozen pond when lacking Arctic coldResist DNA
+      if (slipperyIce && !isDashing && !isDodging) {
         const iceLerp = 1 - Math.exp(-3.1 * dt);
         this.iceVel.x += (desiredVx - this.iceVel.x) * iceLerp;
         this.iceVel.y += (desiredVz - this.iceVel.y) * iceLerp;
@@ -805,7 +971,7 @@ export class Player {
         this.knockbackVel.set(0, 0);
       }
 
-      if (!isDashing && clampedMag > 0.01 && this.attackAnimTimer <= 0.04) {
+      if (!isDodging && !isDashing && clampedMag > 0.01 && this.attackAnimTimer <= 0.04) {
         const targetYaw = Math.atan2(worldMoveX, worldMoveZ);
         const turnAlpha = 1 - Math.exp(-13 * dt);
         this._facingYaw = lerpAngle(this._facingYaw, targetYaw, turnAlpha);
@@ -1067,30 +1233,91 @@ export class Player {
     this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
     this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
 
+    // Posture-adaptive Dodge-Roll / Evade animation override!
+    if (this.dodgeTimer > 0) {
+      const t = 1 - this.dodgeTimer / DODGE_DURATION;
+      const arc = Math.sin(t * Math.PI);
+      if (this.posture === 'quadruped') {
+        // Elastic bounding beast evade leap
+        this.rig.bodyPivot.position.set(0, p.bodyDropY + arc * 0.42, 0);
+        this.rig.bodyPivot.rotation.set(-0.22 * arc, 0, Math.sin(t * Math.PI) * 0.2);
+        this.rig.torsoGroup.rotation.set(p.torsoPitch - 0.25 * arc, 0, 0);
+        this.rig.leftArmPivot.rotation.set(p.armBasePitch - 0.65 * arc, 0, p.armSplayZ + 0.2);
+        this.rig.rightArmPivot.rotation.set(p.armBasePitch - 0.65 * arc, 0, -p.armSplayZ - 0.2);
+        this.rig.leftLegPivot.rotation.set(p.legBasePitch + 0.72 * arc, 0, p.legSplayZ);
+        this.rig.rightLegPivot.rotation.set(p.legBasePitch + 0.72 * arc, 0, -p.legSplayZ);
+      } else if (this.posture === 'hunched') {
+        // Heavy brute shoulder-sidestep brace
+        this.rig.bodyPivot.position.set(0, p.bodyDropY - 0.12 * arc, 0);
+        this.rig.bodyPivot.rotation.set(0.24 * arc, 0, 0.34 * arc);
+        this.rig.torsoGroup.rotation.set(p.torsoPitch + 0.32 * arc, -0.45 * arc, 0);
+        this.rig.leftArmPivot.rotation.set(p.armBasePitch - 0.75 * arc, 0, 0.52);
+        this.rig.rightArmPivot.rotation.set(p.armBasePitch + 0.45 * arc, 0, -0.48);
+        this.rig.leftLegPivot.rotation.set(0.45 * arc, 0, 0.16);
+        this.rig.rightLegPivot.rotation.set(-0.35 * arc, 0, -0.16);
+      } else if (this.posture === 'low_prowl') {
+        // Ultra-low sinuous rapid dash slide
+        this.rig.bodyPivot.position.set(0, p.bodyDropY - 0.16 * arc, 0);
+        this.rig.bodyPivot.rotation.set(0, 0, Math.sin(t * Math.PI * 2) * 0.14);
+        this.rig.torsoGroup.rotation.set(p.torsoPitch + 0.15 * arc, Math.sin(t * Math.PI * 2) * 0.36, 0);
+        this.rig.leftArmPivot.rotation.set(p.armBasePitch - 0.4 * arc, 0, 0.62);
+        this.rig.rightArmPivot.rotation.set(p.armBasePitch - 0.4 * arc, 0, -0.62);
+        this.rig.leftLegPivot.rotation.set(0.55 * arc, 0, 0.45);
+        this.rig.rightLegPivot.rotation.set(0.55 * arc, 0, -0.45);
+      } else {
+        // Humanoid / Agile sleek forward tuck-roll / low dash vault
+        this.rig.bodyPivot.position.set(0, p.bodyDropY - 0.24 * arc + arc * 0.14, 0);
+        this.rig.bodyPivot.rotation.set(t * Math.PI * 2, 0, 0);
+        this.rig.torsoGroup.rotation.set(0.65 * arc, 0, 0);
+        this.rig.leftArmPivot.rotation.set(-1.15 * arc, 0, 0.35);
+        this.rig.rightArmPivot.rotation.set(-1.15 * arc, 0, -0.35);
+        this.rig.leftLegPivot.rotation.set(-0.85 * arc, 0, 0.08);
+        this.rig.rightLegPivot.rotation.set(-0.85 * arc, 0, -0.08);
+      }
+      this.rig.headGroup.rotation.set(p.headCounterPitch, 0, 0);
+      this.syncChimeraAppendages(dt, 1.0, false);
+      return;
+    }
+
     let torsoTwistY = spineSwayY;
     let attackLeanX = 0;
     if (this.attackAnimTimer > 0) {
-      const progress = 1 - this.attackAnimTimer / PLAYER_ATTACK_ANIM_DURATION;
+      const progress = 1 - this.attackAnimTimer / Math.max(0.05, this.attackAnimDuration);
       const slashArc = Math.sin(progress * Math.PI);
+      const variant = this.attackVariant;
 
-      if (this.attackStyle === 'bear') {
-        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.5 * slashArc;
-        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 1.45 * slashArc;
-        this.rig.rightArmPivot.rotation.z = -0.55 - (progress - 0.5) * 1.4;
-        this.rig.leftArmPivot.rotation.z = 0.55 + (progress - 0.5) * 1.4;
-        attackLeanX = 0.18 * slashArc;
-      } else if (this.attackStyle === 'venom') {
-        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.0 * slashArc;
-        torsoTwistY += (0.5 - progress) * 1.1;
+      if (variant === 1) {
+        // Hit 1: Crisp right-hand diagonal slash
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.55 * slashArc;
+        this.rig.rightArmPivot.rotation.z = -0.32 - (progress - 0.5) * 1.45;
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch + 0.32 * slashArc;
+        torsoTwistY += (0.5 - progress) * 1.05;
         attackLeanX = 0.14 * slashArc;
-      } else if (this.attackStyle === 'feral') {
-        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.15 * slashArc;
-        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 1.05 * slashArc;
-        attackLeanX = 0.25 * slashArc;
+      } else if (variant === 2) {
+        // Hit 2: Tighter reverse left-hand backhand cleave
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 1.62 * slashArc;
+        this.rig.leftArmPivot.rotation.z = 0.34 + (progress - 0.5) * 1.52;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch + 0.36 * slashArc;
+        torsoTwistY += (progress - 0.5) * 1.25;
+        attackLeanX = 0.2 * slashArc;
+      } else if (variant === 3) {
+        // Hit 3 Finisher: Dramatic wind-up (0..0.38) -> massive twin-arm sweeping slam!
+        const windUp = progress < 0.38 ? progress / 0.38 : 0;
+        const strike = progress >= 0.38 ? Math.sin(((progress - 0.38) / 0.62) * Math.PI) : 0;
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 2.15 * windUp - 1.65 * strike;
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 2.15 * windUp - 1.65 * strike;
+        this.rig.rightArmPivot.rotation.z = -0.78 * windUp - 0.45 * strike;
+        this.rig.leftArmPivot.rotation.z = 0.78 * windUp + 0.45 * strike;
+        attackLeanX = -0.22 * windUp + 0.38 * strike;
       } else {
-        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 1.45 * slashArc;
-        this.rig.rightArmPivot.rotation.z = -0.35 - (progress - 0.5) * 1.35;
-        torsoTwistY += (0.5 - progress) * 0.9;
+        // Variant 4: Charged Heavy / Critical Counter crushing overhead-to-wide impact!
+        const slam = Math.sin(progress * Math.PI);
+        this.rig.rightArmPivot.rotation.x = p.armBasePitch - 2.35 * slam;
+        this.rig.leftArmPivot.rotation.x = p.armBasePitch - 2.25 * slam;
+        this.rig.rightArmPivot.rotation.z = -0.95 + progress * 1.8;
+        this.rig.leftArmPivot.rotation.z = 0.95 - progress * 1.8;
+        torsoTwistY += (0.5 - progress) * 1.35;
+        attackLeanX = 0.42 * slam;
       }
     }
 
@@ -1181,10 +1408,32 @@ export class Player {
     applyOpacity(this.mesh);
   }
 
+  private emitStaminaState(force: boolean): void {
+    const roundedCur = Math.round(this.stamina);
+    const roundedMax = Math.round(this.maxStamina);
+    if (
+      !force &&
+      roundedCur === this.lastEmittedStamina &&
+      roundedMax === this.lastEmittedMaxStamina &&
+      this.isExhausted === this.lastEmittedExhausted
+    ) {
+      return;
+    }
+    this.lastEmittedStamina = roundedCur;
+    this.lastEmittedMaxStamina = roundedMax;
+    this.lastEmittedExhausted = this.isExhausted;
+    this.events.emit('player:staminaChanged', {
+      current: this.stamina,
+      max: this.maxStamina,
+      exhausted: this.isExhausted,
+    });
+  }
+
   private updateHitFlashVisual(): void {
     const isHit = this.hitFlashTimer > 0;
     const isEvolving = !isHit && this.evolutionGlowTimer > 0;
-    const isBuffed = !isHit && !isEvolving && this.attackBuffTimer > 0;
+    const isCounter = !isHit && !isEvolving && this.counterAuraActive;
+    const isBuffed = !isHit && !isEvolving && !isCounter && this.attackBuffTimer > 0;
     const mats = this.rig.materials;
 
     for (let i = 0; i < mats.length; i++) {
@@ -1194,6 +1443,9 @@ export class Player {
       } else if (isEvolving) {
         mats[i].emissive.setHex(this.evolutionGlowColor);
         mats[i].emissiveIntensity = (this.evolutionGlowTimer / 0.55) * 0.85;
+      } else if (isCounter) {
+        mats[i].emissive.setHex(0xffc43d);
+        mats[i].emissiveIntensity = 0.42 + Math.sin(this.idleCycle * 8) * 0.22;
       } else if (isBuffed) {
         mats[i].emissive.setHex(0xf59e0b);
         mats[i].emissiveIntensity = 0.22 + Math.sin(this.idleCycle * 4) * 0.1;

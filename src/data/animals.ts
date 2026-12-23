@@ -135,6 +135,7 @@ export interface AnimalData {
   readonly posture: Exclude<BeastPosture, 'humanoid'>;
   readonly amphibious?: boolean;
   readonly coldResist?: boolean;
+  readonly armored?: boolean;
   readonly habitat?: HabitatPreference;
   readonly maxHp: number;
   readonly attack: number;
@@ -463,6 +464,7 @@ export const ANIMALS: readonly AnimalData[] = [
     behavior: 'retaliate',
     socket: 'socket_back',
     posture: 'low_prowl',
+    armored: true,
     habitat: 'land',
     maxHp: 115,
     attack: 15,
@@ -762,6 +764,7 @@ export const ANIMALS: readonly AnimalData[] = [
     behavior: 'retaliate',
     socket: 'socket_body',
     posture: 'hunched',
+    armored: true,
     habitat: 'land',
     maxHp: 215,
     attack: 25,
@@ -800,6 +803,7 @@ export const ANIMALS: readonly AnimalData[] = [
     socket: 'socket_head',
     posture: 'hunched',
     amphibious: true,
+    armored: true,
     habitat: 'water',
     maxHp: 245,
     attack: 27,
@@ -1148,6 +1152,7 @@ export const BOSS_ANIMALS: readonly AnimalData[] = [
     behavior: 'aggressive',
     socket: 'socket_tail',
     posture: 'low_prowl',
+    armored: true,
     maxHp: 880,
     attack: 40,
     speed: 7.8,
@@ -1193,6 +1198,7 @@ export const BOSS_ANIMALS: readonly AnimalData[] = [
     socket: 'socket_arms',
     posture: 'hunched',
     coldResist: true,
+    armored: true,
     habitat: 'snow',
     maxHp: 980,
     attack: 44,
@@ -1374,6 +1380,37 @@ export function isOptimalZoneForSpecies(id: AnimalId, zone: BodyZone): boolean {
 
 export function getDefaultBodyZoneForSpecies(id: AnimalId): BodyZone {
   return getSpeciesOptimalZones(id)[0] ?? 'torso';
+}
+
+const AGILE_LEG_SPECIES: ReadonlySet<SpeciesId> = new Set([
+  'rabbit',
+  'frog',
+  'panther',
+  'fox',
+  'arctic_fox',
+  'tiger',
+]);
+
+/** Returns max stamina bonus (+12..+35) and regen speed multiplier from the player's `legs` zone mutation. */
+export function getLegsStaminaBonus(
+  legsAnimalId: AnimalId | null,
+  level: 1 | 2 | 3 = 1,
+): { maxStaminaBonus: number; staminaRegenMult: number } {
+  if (!legsAnimalId) {
+    return { maxStaminaBonus: 0, staminaRegenMult: 1.0 };
+  }
+  const sp = resolveSpeciesId(legsAnimalId);
+  const lvStep = Math.max(0, Math.min(2, level - 1));
+  if (AGILE_LEG_SPECIES.has(sp)) {
+    return {
+      maxStaminaBonus: 21 + lvStep * 7, // +21 / +28 / +35
+      staminaRegenMult: 1.2 + lvStep * 0.08, // 1.20x / 1.28x / 1.36x
+    };
+  }
+  return {
+    maxStaminaBonus: 12 + lvStep * 4, // +12 / +16 / +20
+    staminaRegenMult: 1.08 + lvStep * 0.04,
+  };
 }
 
 export interface ZoneMutationEffect {

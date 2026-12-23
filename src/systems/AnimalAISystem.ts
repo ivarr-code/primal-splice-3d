@@ -74,6 +74,7 @@ export class AnimalAISystem {
       if (animal.armorShredTimer > 0) {
         animal.armorShredTimer = Math.max(0, animal.armorShredTimer - dt);
       }
+      animal.updateCombatTimers(dt);
       if (animal.data.isBoss && animal.aoeCooldownTimer > 0) {
         animal.aoeCooldownTimer = Math.max(0, animal.aoeCooldownTimer - dt);
       }
@@ -87,9 +88,11 @@ export class AnimalAISystem {
       const ax = animal.position.x;
       const az = animal.position.z;
 
-      // Stunned animals cannot act or move voluntarily (only knockback decays)
-      if (animal.stunTimer > 0) {
-        animal.stunTimer = Math.max(0, animal.stunTimer - dt);
+      // Stunned or Stagger-Broken animals cannot act or move voluntarily (only knockback decays)
+      if (animal.stunTimer > 0 || animal.isStaggered) {
+        if (animal.stunTimer > 0) {
+          animal.stunTimer = Math.max(0, animal.stunTimer - dt);
+        }
         const kbDecay = Math.exp(-9.5 * dt);
         const nextX = ax + animal.knockbackVel.x * dt;
         const nextZ = az + animal.knockbackVel.y * dt;

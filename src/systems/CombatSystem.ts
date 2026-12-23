@@ -1,6 +1,6 @@
 import { ANIMAL_BY_ID, TIER_COLORS, type AnimalData, type AnimalId } from '../data/animals';
 import type { DamageKind, EventBus, SkillSlotHudState } from '../core/EventBus';
-import type { InputManager } from '../core/InputManager';
+import type { InputManager, MoveVector } from '../core/InputManager';
 import type { Animal, DotKind } from '../entities/Animal';
 import type { DnaOrb } from '../entities/DnaOrb';
 import type { EntityManager } from '../entities/EntityManager';
@@ -16,6 +16,30 @@ const AIM_ASSIST_CONE_COS = Math.cos((40 * Math.PI) / 180);
 const ORB_INTERACT_RADIUS = 3.2;
 const HITSTOP_DURATION = 0.045;
 const CRIT_MULTIPLIER = 1.6;
+
+const COMBO_WINDOW_SEC = 0.85;
+const HIT3_WINDUP_SEC = 0.14;
+const HIT1_STAMINA_COST = 8;
+const HIT2_STAMINA_COST = 8;
+const HIT3_STAMINA_COST = 14;
+const HEAVY_STAMINA_COST = 22;
+const PERFECT_DODGE_COOLDOWN_SEC = 1.2;
+const COUNTER_READY_DURATION_SEC = 2.2;
+
+interface HitExtras {
+  slowDuration?: number;
+  armorShredDuration?: number;
+  forceCrit?: boolean;
+  staggerDamage?: number;
+  breaksArmor?: boolean;
+  isLightHit?: boolean;
+  pierceArmor?: boolean;
+}
+
+interface PendingFinisherStrike {
+  remaining: number;
+  aimYaw: number;
+}
 
 interface ActiveChargeAttack {
   remaining: number;
@@ -37,6 +61,13 @@ export class CombatSystem {
   private skillSlots: AnimalData[] = [];
   private readonly skillCooldowns = new Map<AnimalId, number>();
   private activeCharge: ActiveChargeAttack | null = null;
+  private pendingFinisher: PendingFinisherStrike | null = null;
+  private comboStep = 0; // 0 -> Hit 1, 1 -> Hit 2, 2 -> Hit 3 Finisher
+  private comboWindowTimer = 0;
+  private perfectDodgeCooldown = 0;
+  private counterReadyTimer = 0;
+  private lastEmittedCharge = -1;
+  private readonly moveTmp: MoveVector = { x: 0, z: 0 };
   private hudCooldownSyncAccum = 0;
   private isNightBonusActive = false;
   private xpMultiplier = 1.0;
@@ -97,6 +128,34 @@ export class CombatSystem {
       this.emitSkillHudState();
     }
 
+    // 1b. Tick Phase 18 Combo window, Finisher wind-up, Perfect Dodge cooldown & Counter Ready window
+    if (this.comboWindowTimer > 0) {
+      this.comboWindowTimer = Math.max(0, this.comboWindowTimer - dt);
+      if (this.comboWindowTimer <= 0) {
+        this.comboStep = 0;
+      }
+    }
+    if (this.perfectDodgeCooldown > 0) {
+      this.perfectDodgeCooldown = Math.max(0, this.perfectDodgeCooldown - dt);
+    }
+    if (this.counterReadyTimer > 0) {
+      this.counterReadyTimer = Math.max(0, this.counterReadyTimer - dt);
+      if (this.counterReadyTimer <= 0) {
+        this.player.setCounterAura(false);
+        this.events.emit('combat:counterStateChanged', { active: false, remaining: 0 });
+      }
+    }
+    if (this.pendingFinisher) {
+      this.pendingFinisher.remaining -= dt;
+      if (this.player.isDead || this.player.isDodging) {
+        this.pendingFinisher = null;
+      } else if (this.pendingFinisher.remaining <= 0) {
+        const fin = this.pendingFinisher;
+        this.pendingFinisher = null;
+        this.executeHit3FinisherImpact(fin.aimYaw);
+      }
+    }
+
     // 2. Process ongoing Antler Charge hitbox sweep
     if (this.activeCharge) {
       this.updateActiveCharge(dt);
@@ -105,11 +164,24 @@ export class CombatSystem {
     // 3. Process Bleed & Poison DoTs on all living animals
     this.updateAnimalDots(dt);
 
-    // 4. Handle basic melee attack input (camera-forward with soft frontal aim-assist)
+    // 3b. Handle Dodge-Roll input (Shift / Right-Click tap / Mobile DODGE button)
+    if (input.consumeDodgeRequest() && !this.player.isDead) {
+      this.tryPlayerDodge(input, cameraYaw);
+    }
+
+    // 3c. Advance hold-to-charge heavy ring progress (0..1)
+    const chargeProgress = this.player.isDead ? 0 : input.tickAttackCharge(dt);
+    if (Math.abs(chargeProgress - this.lastEmittedCharge) >= 0.03 || (chargeProgress === 0 && this.lastEmittedCharge > 0)) {
+      this.lastEmittedCharge = chargeProgress;
+      this.events.emit('combat:chargeChanged', { progress: chargeProgress });
+    }
+    this.vfx.setChargeRing(this.player.position, chargeProgress);
+
+    // 4. Handle 3-Hit Combo / Charged Heavy / Critical Counter attack input
     const attackReq = input.consumeAttackRequest();
     if (attackReq && !this.player.isDead) {
       const aimYaw = this.computeSoftAimYaw(cameraYaw, AIM_ASSIST_RANGE);
-      this.tryPlayerMeleeAttack(aimYaw);
+      this.tryPlayerMeleeAttack(aimYaw, attackReq.heavy);
     }
 
     // 5. Handle active skill slot triggers (1/2/3 or Q/E/R or mobile buttons)
@@ -140,6 +212,8 @@ export class CombatSystem {
   /** Called by AnimalAISystem when a creature finishes its attack telegraph in range. */
   handleAnimalAttackPlayer(animal: Animal): void {
     if (this.player.isDead || !animal.alive) return;
+
+    if (this.tryTriggerPerfectDodge()) return;
 
     const dx = this.player.position.x - animal.position.x;
     const dz = this.player.position.z - animal.position.z;
@@ -218,28 +292,32 @@ export class CombatSystem {
       const dz = this.player.position.z - centerZ;
       const dist = Math.hypot(dx, dz);
       if (dist <= radius + this.player.radius) {
-        const dirX = dist > 1e-4 ? dx / dist : 1;
-        const dirZ = dist > 1e-4 ? dz / dist : 0;
-        const mult =
-          aoeType === 'ground_slam' || aoeType === 'glacier_stomp'
-            ? 1.45
-            : aoeType === 'tusk_charge'
-              ? 1.55
-              : 1.25;
-        const kb = aoeType === 'tusk_charge' ? 16.5 : aoeType === 'ground_slam' || aoeType === 'glacier_stomp' ? 14 : 9.5;
-        const rawDamage = Math.round(boss.effectiveAttack * mult);
-        const applied = this.player.takeDamage(rawDamage, dirX, dirZ, kb);
-        if (applied > 0) {
-          this.events.emit('combat:damage', {
-            target: 'player',
-            amount: applied,
-            worldPos: {
-              x: this.player.position.x,
-              y: this.player.position.y + 2.1,
-              z: this.player.position.z,
-            },
-            kind: 'normal',
-          });
+        if (this.tryTriggerPerfectDodge()) {
+          // Dodged straight through the Boss AoE blast!
+        } else {
+          const dirX = dist > 1e-4 ? dx / dist : 1;
+          const dirZ = dist > 1e-4 ? dz / dist : 0;
+          const mult =
+            aoeType === 'ground_slam' || aoeType === 'glacier_stomp'
+              ? 1.45
+              : aoeType === 'tusk_charge'
+                ? 1.55
+                : 1.25;
+          const kb = aoeType === 'tusk_charge' ? 16.5 : aoeType === 'ground_slam' || aoeType === 'glacier_stomp' ? 14 : 9.5;
+          const rawDamage = Math.round(boss.effectiveAttack * mult);
+          const applied = this.player.takeDamage(rawDamage, dirX, dirZ, kb);
+          if (applied > 0) {
+            this.events.emit('combat:damage', {
+              target: 'player',
+              amount: applied,
+              worldPos: {
+                x: this.player.position.x,
+                y: this.player.position.y + 2.1,
+                z: this.player.position.z,
+              },
+              kind: 'normal',
+            });
+          }
         }
       }
     }
@@ -283,18 +361,20 @@ export class CombatSystem {
     this.vfx.spawnDustRing(x, this.player.position.y, z, radius * 0.85, 0x7dd3fc, 16);
 
     if (!this.player.isDead && distP <= radius + this.player.radius) {
-      const dx = this.player.position.x - x;
-      const dz = this.player.position.z - z;
-      const dirX = distP > 1e-4 ? dx / distP : 1;
-      const dirZ = distP > 1e-4 ? dz / distP : 0;
-      const applied = this.player.takeDamage(28, dirX, dirZ, 11);
-      if (applied > 0) {
-        this.events.emit('combat:damage', {
-          target: 'player',
-          amount: applied,
-          worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
-          kind: 'skill',
-        });
+      if (!this.tryTriggerPerfectDodge()) {
+        const dx = this.player.position.x - x;
+        const dz = this.player.position.z - z;
+        const dirX = distP > 1e-4 ? dx / distP : 1;
+        const dirZ = distP > 1e-4 ? dz / distP : 0;
+        const applied = this.player.takeDamage(28, dirX, dirZ, 11);
+        if (applied > 0) {
+          this.events.emit('combat:damage', {
+            target: 'player',
+            amount: applied,
+            worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
+            kind: 'skill',
+          });
+        }
       }
     }
 
@@ -345,6 +425,7 @@ export class CombatSystem {
   /** Called by RivalAISystem when a Rival Chimera or Prime Sovereign strikes the player in melee. */
   handleRivalMeleeStrike(rival: RivalChimera, damageMult = 1.0): void {
     if (this.player.isDead || !rival.alive) return;
+    if (this.tryTriggerPerfectDodge()) return;
     const dx = this.player.position.x - rival.position.x;
     const dz = this.player.position.z - rival.position.z;
     const dist = Math.hypot(dx, dz);
@@ -394,24 +475,27 @@ export class CombatSystem {
     }
 
     if (!this.player.isDead && dist <= radius + this.player.radius) {
-      const dx = this.player.position.x - cx;
-      const dz = this.player.position.z - cz;
-      const dirX = dist > 1e-4 ? dx / dist : 1;
-      const dirZ = dist > 1e-4 ? dz / dist : 0;
-      const applied = this.player.takeDamage(Math.round(rival.attack * damageMult), dirX, dirZ, knockback);
-      if (applied > 0) {
-        this.events.emit('combat:damage', {
-          target: 'player',
-          amount: applied,
-          worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
-          kind: 'normal',
-        });
+      if (!this.tryTriggerPerfectDodge()) {
+        const dx = this.player.position.x - cx;
+        const dz = this.player.position.z - cz;
+        const dirX = dist > 1e-4 ? dx / dist : 1;
+        const dirZ = dist > 1e-4 ? dz / dist : 0;
+        const applied = this.player.takeDamage(Math.round(rival.attack * damageMult), dirX, dirZ, knockback);
+        if (applied > 0) {
+          this.events.emit('combat:damage', {
+            target: 'player',
+            amount: applied,
+            worldPos: { x: this.player.position.x, y: this.player.position.y + 2.1, z: this.player.position.z },
+            kind: 'normal',
+          });
+        }
       }
     }
   }
 
   handleRivalProjectileHitPlayer(rival: RivalChimera, damage: number, px: number, pz: number): void {
     if (this.player.isDead) return;
+    if (this.tryTriggerPerfectDodge()) return;
     const dx = this.player.position.x - px;
     const dz = this.player.position.z - pz;
     const d = Math.hypot(dx, dz);
@@ -432,8 +516,18 @@ export class CombatSystem {
   resetForNewRun(): void {
     this.skillCooldowns.clear();
     this.activeCharge = null;
+    this.pendingFinisher = null;
+    this.comboStep = 0;
+    this.comboWindowTimer = 0;
+    this.perfectDodgeCooldown = 0;
+    this.counterReadyTimer = 0;
+    this.lastEmittedCharge = -1;
+    this.player.setCounterAura(false);
+    this.vfx.setChargeRing(this.player.position, 0);
     this.activePromptOrb = null;
     this.hitstopRequested = 0;
+    this.events.emit('combat:counterStateChanged', { active: false, remaining: 0 });
+    this.events.emit('combat:chargeChanged', { progress: 0 });
     this.events.emit('hud:orbPrompt', { animal: null });
     this.emitSkillHudState();
   }
@@ -456,23 +550,237 @@ export class CombatSystem {
     this.unsubscribers.length = 0;
   }
 
-  private tryPlayerMeleeAttack(aimYaw: number): void {
-    if (!this.player.tryStartAttack(aimYaw)) return;
+  /** Checks whether player is inside Dodge-Roll i-frames (0.03s–0.27s); triggers Perfect Dodge! */
+  private tryTriggerPerfectDodge(): boolean {
+    if (!this.player.isInDodgeIFrame) return false;
+    if (this.perfectDodgeCooldown <= 0) {
+      this.perfectDodgeCooldown = PERFECT_DODGE_COOLDOWN_SEC;
+      this.counterReadyTimer = COUNTER_READY_DURATION_SEC;
+      this.player.restoreStamina(25);
+      this.player.setCounterAura(true);
+      this.cameraRig.addTrauma(0.22);
 
-    this.events.emit('combat:swing', {});
-    if (this.player.attackStyle === 'venom') {
-      this.player.triggerTailWhip();
+      const pos = {
+        x: this.player.position.x,
+        y: this.player.position.y + 1.1,
+        z: this.player.position.z,
+      };
+      this.vfx.spawnPerfectDodgeAfterimage(this.player.position, this.player.facingYaw);
+      this.events.emit('combat:perfectDodge', { worldPos: pos });
+      this.events.emit('combat:counterStateChanged', {
+        active: true,
+        remaining: COUNTER_READY_DURATION_SEC,
+      });
+      this.events.emit('combat:damage', {
+        target: 'animal',
+        amount: 0,
+        worldPos: { x: pos.x, y: pos.y + 1.25, z: pos.z },
+        kind: 'perfect_dodge',
+      });
     }
-    this.vfx.spawnMutationSlash(this.player.position, aimYaw, this.player.attackStyle, 1.0);
-    const hitCount = this.applyArcHit(
+    return true;
+  }
+
+  private tryPlayerDodge(input: InputManager, cameraYaw: number): void {
+    input.getMoveVector(this.moveTmp);
+    let dirX = Math.sin(this.player.facingYaw);
+    let dirZ = Math.cos(this.player.facingYaw);
+
+    const inputMag = Math.hypot(this.moveTmp.x, this.moveTmp.z);
+    if (inputMag > 0.08) {
+      const forwardInput = -this.moveTmp.z;
+      const rightInput = this.moveTmp.x;
+      const camFwdX = Math.sin(cameraYaw);
+      const camFwdZ = Math.cos(cameraYaw);
+      const camRightX = -Math.cos(cameraYaw);
+      const camRightZ = Math.sin(cameraYaw);
+      dirX = camFwdX * forwardInput + camRightX * rightInput;
+      dirZ = camFwdZ * forwardInput + camRightZ * rightInput;
+    }
+
+    const originX = this.player.position.x;
+    const originY = this.player.position.y;
+    const originZ = this.player.position.z;
+    if (!this.player.tryStartDodge(dirX, dirZ)) return;
+
+    // Cancel any pending Hit-3 windup cleanly when dodging
+    this.pendingFinisher = null;
+    this.events.emit('combat:dodge', {});
+    this.vfx.spawnDustRing(originX, originY, originZ, 1.4, 0xcbd5e1, 10);
+  }
+
+  private tryPlayerMeleeAttack(aimYaw: number, heavy: boolean): void {
+    // 1. CRITICAL COUNTER STRIKE (0 stamina cost, micro-lunge, 1.9x guaranteed Crit, 2.6x Stagger, pierces & cracks armor!)
+    if (this.counterReadyTimer > 0) {
+      const targetYaw = this.computeSoftAimYaw(aimYaw, 7.6);
+      if (!this.player.tryStartAttack(targetYaw, 4, 0.28, 0.28, 17.5)) return;
+
+      this.counterReadyTimer = 0;
+      this.comboStep = 0;
+      this.comboWindowTimer = 0;
+      this.player.setCounterAura(false);
+      this.events.emit('combat:counterStateChanged', { active: false, remaining: 0 });
+      this.events.emit('combat:swing', {});
+      this.vfx.spawnMutationSlash(this.player.position, targetYaw, 'bear', 1.32, 0xffc43d);
+      this.vfx.spawnDustRing(
+        this.player.position.x,
+        this.player.position.y,
+        this.player.position.z,
+        2.3,
+        0xffc43d,
+        14,
+      );
+
+      const hits = this.applyArcHit(
+        targetYaw,
+        MELEE_RANGE + 1.05,
+        Math.cos((165 * Math.PI) / 360),
+        Math.round(this.player.effectiveAttackDamage * 1.9),
+        14.5,
+        'counter',
+        undefined,
+        {
+          forceCrit: true,
+          staggerDamage: 56,
+          breaksArmor: true,
+          pierceArmor: true,
+        },
+      );
+      this.cameraRig.addTrauma(0.36);
+      if (hits > 0) {
+        this.hitstopRequested = Math.max(this.hitstopRequested, 0.055);
+      }
+      return;
+    }
+
+    // 2. CHARGED HEAVY STRIKE (Hold >= 0.45s or Desktop KeyE: 22 stamina, 1.85x dmg, 40 stagger, auto Armor Crack!)
+    if (heavy) {
+      if (!this.player.canSpendStamina(HEAVY_STAMINA_COST)) return;
+      if (!this.player.tryStartAttack(aimYaw, 4, 0.44, 0.36, 9.0)) return;
+      this.player.spendStamina(HEAVY_STAMINA_COST);
+
+      this.comboStep = 0;
+      this.comboWindowTimer = 0;
+      this.events.emit('combat:swing', {});
+      this.vfx.spawnMutationSlash(
+        this.player.position,
+        aimYaw,
+        'bear',
+        1.28,
+        this.player.dominantArmColor,
+      );
+      this.vfx.spawnDustRing(
+        this.player.position.x,
+        this.player.position.y,
+        this.player.position.z,
+        2.6,
+        0xf59e0b,
+        14,
+      );
+
+      const hits = this.applyArcHit(
+        aimYaw,
+        MELEE_RANGE + 0.65,
+        Math.cos((165 * Math.PI) / 360),
+        Math.round(this.player.effectiveAttackDamage * 1.85),
+        16.0,
+        'skill',
+        undefined,
+        {
+          staggerDamage: 40,
+          breaksArmor: true,
+        },
+      );
+      this.cameraRig.addTrauma(0.32);
+      if (hits > 0) {
+        this.hitstopRequested = Math.max(this.hitstopRequested, 0.052);
+      }
+      return;
+    }
+
+    // 3. 3-HIT COMBO CHAIN (0.85s link window)
+    const step = this.comboWindowTimer > 0 ? this.comboStep : 0;
+
+    if (step === 0) {
+      // HIT 1 — Fast right slash (8 stamina, 1.0x dmg, 10 stagger)
+      if (!this.player.canSpendStamina(HIT1_STAMINA_COST)) return;
+      if (!this.player.tryStartAttack(aimYaw, 1, 0.23, 0.22, 2.5)) return;
+      this.player.spendStamina(HIT1_STAMINA_COST);
+
+      this.comboStep = 1;
+      this.comboWindowTimer = COMBO_WINDOW_SEC;
+      this.events.emit('combat:swing', {});
+      if (this.player.attackStyle === 'venom') this.player.triggerTailWhip();
+      this.vfx.spawnMutationSlash(this.player.position, aimYaw, this.player.attackStyle, 0.96);
+
+      const hits = this.applyArcHit(
+        aimYaw,
+        this.player.attackStyle === 'bear' ? MELEE_RANGE + 0.25 : MELEE_RANGE,
+        MELEE_HALF_ARC_COS,
+        this.player.effectiveAttackDamage,
+        8.5,
+        'normal',
+        undefined,
+        { staggerDamage: 10, isLightHit: true },
+      );
+      if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.032);
+    } else if (step === 1) {
+      // HIT 2 — Tight reverse left cleave + slight step forward (8 stamina, 1.15x dmg, 14 stagger)
+      if (!this.player.canSpendStamina(HIT2_STAMINA_COST)) return;
+      if (!this.player.tryStartAttack(aimYaw, 2, 0.25, 0.24, 6.2)) return;
+      this.player.spendStamina(HIT2_STAMINA_COST);
+
+      this.comboStep = 2;
+      this.comboWindowTimer = COMBO_WINDOW_SEC;
+      this.events.emit('combat:swing', {});
+      this.vfx.spawnMutationSlash(this.player.position, aimYaw, this.player.attackStyle, 1.08);
+
+      const hits = this.applyArcHit(
+        aimYaw,
+        MELEE_RANGE + 0.3,
+        Math.cos((148 * Math.PI) / 360),
+        Math.round(this.player.effectiveAttackDamage * 1.15),
+        9.8,
+        'normal',
+        undefined,
+        { staggerDamage: 14, isLightHit: true },
+      );
+      if (hits > 0) this.hitstopRequested = Math.max(this.hitstopRequested, 0.036);
+    } else {
+      // HIT 3 — Heavy Finisher: 0.14s wind-up -> 1.65x wide arc, 32 stagger, Armor Crack, arm-color VFX!
+      if (!this.player.canSpendStamina(HIT3_STAMINA_COST)) return;
+      if (!this.player.tryStartAttack(aimYaw, 3, 0.44, 0.36, 7.5)) return;
+      this.player.spendStamina(HIT3_STAMINA_COST);
+
+      this.comboStep = 0;
+      this.comboWindowTimer = 0;
+      this.pendingFinisher = { remaining: HIT3_WINDUP_SEC, aimYaw };
+    }
+  }
+
+  private executeHit3FinisherImpact(aimYaw: number): void {
+    this.events.emit('combat:swing', {});
+    if (this.player.attackStyle === 'venom') this.player.triggerTailWhip();
+    this.vfx.spawnMutationSlash(
+      this.player.position,
       aimYaw,
-      this.player.attackStyle === 'bear' ? MELEE_RANGE + 0.35 : MELEE_RANGE,
-      this.player.attackStyle === 'bear' ? Math.cos((160 * Math.PI) / 360) : MELEE_HALF_ARC_COS,
-      this.player.effectiveAttackDamage,
-      10.5,
-      'normal',
+      'bear',
+      1.24,
+      this.player.dominantArmColor,
     );
-    if (hitCount > 0) {
+    this.cameraRig.addTrauma(0.24);
+
+    const hits = this.applyArcHit(
+      aimYaw,
+      MELEE_RANGE + 0.55,
+      Math.cos((168 * Math.PI) / 360),
+      Math.round(this.player.effectiveAttackDamage * 1.65),
+      13.5,
+      'normal',
+      undefined,
+      { staggerDamage: 32, breaksArmor: true },
+    );
+    if (hits > 0) {
       this.hitstopRequested = Math.max(this.hitstopRequested, HITSTOP_DURATION);
     }
   }
@@ -1000,7 +1308,7 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
-    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
+    extras?: HitExtras,
   ): number {
     const forwardX = Math.sin(aimYaw);
     const forwardZ = Math.cos(aimYaw);
@@ -1070,7 +1378,7 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
-    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
+    extras?: HitExtras,
   ): number {
     const animals = this.entities.getAnimals();
     const defeated: Animal[] = [];
@@ -1234,18 +1542,20 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
-    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
+    extras?: HitExtras,
   ): boolean {
     const stealthCrit = this.player.consumeStealthCrit();
     const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
     const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
     const slowMult = rival.slowTimer > 0 ? 1 + this.player.bonusDamageVsSlowed : 1.0;
+    const staggerBonus = rival.isStaggered ? 1.5 : 1.0;
     const scaledBase = Math.round(baseDamage * nightMult * slowMult);
     const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
+    const displayDamage = Math.round(damage * staggerBonus);
     const killed = rival.takeDamage(damage, dirX, dirZ, knockback);
 
     if (this.player.lifestealPct > 0 && damage > 0) {
-      this.player.heal(Math.max(1, Math.round(damage * this.player.lifestealPct)));
+      this.player.heal(Math.max(1, Math.round(displayDamage * this.player.lifestealPct)));
     }
     if (isCrit) {
       this.cameraRig.addTrauma(0.28);
@@ -1256,24 +1566,48 @@ export class CombatSystem {
       const slowDur = Math.max(extras?.slowDuration ?? 0, this.player.chillOnHit ? 2.2 : 0);
       if (slowDur > 0) rival.applySlow(slowDur);
       if (extras?.armorShredDuration) rival.applyArmorShred(extras.armorShredDuration);
+
+      // Accumulate Rival/Ghost/Prime Stagger Bar!
+      const staggerAmt =
+        extras?.staggerDamage ?? (defaultKind === 'skill' ? 28 : isCrit ? 16 : 10);
+      if (rival.addStagger(staggerAmt)) {
+        this.cameraRig.addTrauma(0.42);
+        this.hitstopRequested = Math.max(this.hitstopRequested, 0.06);
+        this.entities.spawnImpactParticles(
+          { x: rival.position.x, y: rival.position.y + 1.5, z: rival.position.z },
+          0xffc43d,
+          24,
+          8.0,
+        );
+        this.events.emit('combat:staggerBreak', {
+          name: rival.name,
+          worldPos: { x: rival.position.x, y: rival.position.y + rival.hpBarWorldHeight + 0.4, z: rival.position.z },
+        });
+        this.events.emit('combat:damage', {
+          target: 'animal',
+          amount: 0,
+          worldPos: { x: rival.position.x, y: rival.position.y + rival.hpBarWorldHeight + 0.5, z: rival.position.z },
+          kind: 'stagger_break',
+        });
+      }
     }
 
     this.entities.spawnImpactParticles(
       { x: rival.position.x, y: rival.position.y + 1.1, z: rival.position.z },
-      isCrit ? 0xfbbf24 : 0xef4444,
+      defaultKind === 'counter' ? 0xffc43d : isCrit ? 0xfbbf24 : 0xef4444,
       killed ? 28 : isCrit ? 12 : 8,
       killed ? 8.8 : 5.2,
     );
 
     this.events.emit('combat:damage', {
       target: 'animal',
-      amount: damage,
+      amount: displayDamage,
       worldPos: {
         x: rival.position.x,
         y: rival.position.y + rival.hpBarWorldHeight + 0.2,
         z: rival.position.z,
       },
-      kind: isCrit ? 'crit' : defaultKind,
+      kind: defaultKind === 'counter' ? 'counter' : isCrit ? 'crit' : defaultKind,
     });
 
     if (killed) {
@@ -1338,18 +1672,51 @@ export class CombatSystem {
     knockback: number,
     defaultKind: DamageKind,
     dot?: { kind: DotKind; damagePerTick: number; duration: number },
-    extras?: { slowDuration?: number; armorShredDuration?: number; forceCrit?: boolean },
+    extras?: HitExtras,
   ): boolean {
     const stealthCrit = this.player.consumeStealthCrit();
     const isCrit = stealthCrit || Boolean(extras?.forceCrit) || Math.random() < this.player.critChance;
     const nightMult = this.isNightBonusActive ? this.player.nightDamageMult : 1.0;
     const slowMult = animal.slowTimer > 0 ? 1 + this.player.bonusDamageVsSlowed : 1.0;
-    const scaledBase = Math.round(baseDamage * nightMult * slowMult);
+
+    // Heavy Armor Mitigation (30% reduction on light hits) vs Armor Crack (Finisher / Heavy / Counter / Poison-Bleed)!
+    const canCrackArmor = Boolean(extras?.breaksArmor || dot !== undefined);
+    let resisted = false;
+    let armorMult = 1.0;
+    if (animal.isArmoredActive) {
+      if (canCrackArmor) {
+        const freshlyCracked = animal.applyArmorCrack(6.0);
+        if (freshlyCracked) {
+          this.entities.spawnImpactParticles(
+            { x: animal.position.x, y: animal.position.y + 0.9, z: animal.position.z },
+            0xf97316,
+            16,
+            6.8,
+          );
+          this.events.emit('combat:armorCrack', {
+            worldPos: { x: animal.position.x, y: animal.position.y + animal.hpBarWorldHeight + 0.35, z: animal.position.z },
+          });
+          this.events.emit('combat:damage', {
+            target: 'animal',
+            amount: 0,
+            worldPos: { x: animal.position.x, y: animal.position.y + animal.hpBarWorldHeight + 0.45, z: animal.position.z },
+            kind: 'armor_crack',
+          });
+        }
+      } else if (extras?.isLightHit && !extras?.pierceArmor) {
+        armorMult = 0.7;
+        resisted = true;
+      }
+    }
+
+    const scaledBase = Math.round(baseDamage * nightMult * slowMult * armorMult);
     const damage = isCrit ? Math.round(scaledBase * CRIT_MULTIPLIER) : scaledBase;
+    const vulnMult = (animal.armorCrackTimer > 0 ? 1.15 : 1.0) * (animal.isStaggered ? 1.5 : 1.0);
+    const displayDamage = Math.max(1, Math.round(damage * vulnMult));
     const killed = animal.takeDamage(damage, dirX, dirZ, knockback);
 
     if (this.player.lifestealPct > 0 && damage > 0) {
-      const leech = Math.max(1, Math.round(damage * this.player.lifestealPct));
+      const leech = Math.max(1, Math.round(displayDamage * this.player.lifestealPct));
       this.player.heal(leech);
     }
 
@@ -1376,6 +1743,38 @@ export class CombatSystem {
       const slowDur = Math.max(extras?.slowDuration ?? 0, this.player.chillOnHit ? 2.2 : 0);
       if (slowDur > 0) animal.applySlow(slowDur);
       if (extras?.armorShredDuration) animal.applyArmorShred(extras.armorShredDuration);
+
+      // Accumulate Boss Stagger Bar!
+      if (animal.maxStagger > 0) {
+        const staggerAmt =
+          extras?.staggerDamage ?? (defaultKind === 'skill' ? 28 : isCrit ? 16 : 10);
+        if (animal.addStagger(staggerAmt)) {
+          this.cameraRig.addTrauma(0.42);
+          this.hitstopRequested = Math.max(this.hitstopRequested, 0.06);
+          this.entities.spawnImpactParticles(
+            { x: animal.position.x, y: animal.position.y + 1.5, z: animal.position.z },
+            0xffc43d,
+            24,
+            8.2,
+          );
+          this.events.emit('combat:staggerBreak', {
+            name: animal.data.name,
+            worldPos: { x: animal.position.x, y: animal.position.y + animal.hpBarWorldHeight + 0.4, z: animal.position.z },
+          });
+          this.events.emit('combat:damage', {
+            target: 'animal',
+            amount: 0,
+            worldPos: { x: animal.position.x, y: animal.position.y + animal.hpBarWorldHeight + 0.5, z: animal.position.z },
+            kind: 'stagger_break',
+          });
+        }
+      }
+    }
+
+    if (resisted) {
+      this.events.emit('combat:armorResist', {
+        worldPos: { x: animal.position.x, y: animal.position.y + 0.85, z: animal.position.z },
+      });
     }
 
     this.entities.spawnImpactParticles(
@@ -1384,20 +1783,29 @@ export class CombatSystem {
         y: animal.position.y + 0.75,
         z: animal.position.z,
       },
-      isCrit ? 0xf97316 : animal.data.accentColor,
+      resisted ? 0x94a3b8 : defaultKind === 'counter' ? 0xffc43d : isCrit ? 0xf97316 : animal.data.accentColor,
       killed ? 14 : isCrit ? 10 : 7,
       killed ? 6.8 : 4.8,
     );
 
+    const outKind: DamageKind =
+      defaultKind === 'counter'
+        ? 'counter'
+        : resisted
+          ? 'resist'
+          : isCrit
+            ? 'crit'
+            : defaultKind;
+
     this.events.emit('combat:damage', {
       target: 'animal',
-      amount: damage,
+      amount: displayDamage,
       worldPos: {
         x: animal.position.x,
         y: animal.position.y + animal.hpBarWorldHeight + 0.2,
         z: animal.position.z,
       },
-      kind: isCrit ? 'crit' : defaultKind,
+      kind: outKind,
     });
 
     return killed;

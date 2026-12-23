@@ -42,9 +42,10 @@ import {
 } from '../world/TerrainHeight';
 
 const SLOT_LABELS = ['Slot 1', 'Slot 2', 'Slot 3', 'Slot 4', 'Slot 5'] as const;
-const SKILL_KEY_LABELS = ['1 / Q', '2 / E', '3 / R'] as const;
+const SKILL_KEY_LABELS = ['1 / Q', '2', '3 / R'] as const;
 
 const HEART_SVG = `<svg class="hud-icon hud-icon--hp" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>`;
+const STAMINA_SVG = `<svg class="hud-icon hud-icon--stamina" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>`;
 const DNA_SVG = `<svg class="hud-icon hud-icon--dna" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3c0 5 10 5 10 10s-10 5-10 8"/><path d="M17 3c0 5-10 5-10 10s10 5 10 8"/><line x1="8.5" y1="6.5" x2="15.5" y2="6.5"/><line x1="8.5" y1="17.5" x2="15.5" y2="17.5"/></svg>`;
 const BIOMASS_SVG = `<svg class="hud-icon hud-icon--xp" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L15.2 8.6L22 9.8L17 14.8L18.2 21.6L12 18.2L5.8 21.6L7 14.8L2 9.8L8.8 8.6L12 2Z"/></svg>`;
 const SOUND_ON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
@@ -104,6 +105,10 @@ export class HudOverlay {
   private readonly gameplayLayerEl: HTMLElement;
   private readonly hpFillEl: HTMLElement;
   private readonly hpTextEl: HTMLElement;
+  private readonly staminaFillEl: HTMLElement;
+  private readonly staminaTextEl: HTMLElement;
+  private readonly perfectDodgeFlashEl: HTMLElement;
+  private readonly counterPillEl: HTMLElement;
   private readonly xpValueEl: HTMLElement;
   private readonly powerValueEl: HTMLElement;
   private readonly dnaCountEl: HTMLElement;
@@ -144,6 +149,8 @@ export class HudOverlay {
   private readonly bossDnaRowEl: HTMLElement;
   private readonly bossHpTrailEl: HTMLElement;
   private readonly bossHpFillEl: HTMLElement;
+  private readonly bossStaggerFillEl: HTMLElement;
+  private readonly bossStaggerBadgeEl: HTMLElement;
   private readonly orbPromptEl: HTMLElement;
   private readonly orbPromptKeyEl: HTMLElement;
   private readonly orbPromptTextEl: HTMLElement;
@@ -174,6 +181,13 @@ export class HudOverlay {
   private lastHpText = '';
   private lastHpWidth = '';
   private lastHpBand = -1;
+  private lastStaminaWidth = '';
+  private lastStaminaText = '';
+  private lastStaminaExhausted = false;
+  private lastBossStaggerWidth = '';
+  private lastBossStaggered = false;
+  private lastCounterActive = false;
+  private perfectFlashTimeoutId: number | null = null;
   private lastXpVal = -1;
   private lastPowerVal = -1;
   private lastFpsVal = -1;
@@ -225,6 +239,21 @@ export class HudOverlay {
     this.hpTextEl.textContent = '100/100';
     hpRow.append(hpTrack, this.hpTextEl);
 
+    const staminaRow = document.createElement('div');
+    staminaRow.className = 'hud-row hud-row--stamina';
+    staminaRow.innerHTML = STAMINA_SVG;
+
+    const staminaTrack = document.createElement('div');
+    staminaTrack.className = 'stamina-track';
+    this.staminaFillEl = document.createElement('div');
+    this.staminaFillEl.className = 'stamina-fill';
+    staminaTrack.appendChild(this.staminaFillEl);
+
+    this.staminaTextEl = document.createElement('span');
+    this.staminaTextEl.className = 'hud-stamina-value';
+    this.staminaTextEl.textContent = '100';
+    staminaRow.append(staminaTrack, this.staminaTextEl);
+
     const xpRow = document.createElement('div');
     xpRow.className = 'hud-row hud-row--xp';
     xpRow.innerHTML = BIOMASS_SVG;
@@ -238,7 +267,7 @@ export class HudOverlay {
     this.powerValueEl.textContent = 'PWR 0';
 
     xpRow.append(this.xpValueEl, this.powerValueEl);
-    statusPanel.append(hpRow, xpRow);
+    statusPanel.append(hpRow, staminaRow, xpRow);
 
     // Zone + Mini Time Indicator row stacked directly under Status Card (zero mobile overlap)
     const zoneTimeRow = document.createElement('div');
@@ -385,6 +414,14 @@ export class HudOverlay {
     rightCol.append(utilBar, minimapWrap, this.savedPillEl);
     topBar.append(leftCol, rightCol);
 
+    // Perfect Dodge blue-gold edge flash + COUNTER READY pill
+    this.perfectDodgeFlashEl = document.createElement('div');
+    this.perfectDodgeFlashEl.className = 'hud-perfect-dodge-flash';
+
+    this.counterPillEl = document.createElement('div');
+    this.counterPillEl.className = 'hud-panel hud-counter-pill';
+    this.counterPillEl.textContent = '⚡ COUNTER READY!';
+
     // Toast notification
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'hud-panel hud-toast';
@@ -459,9 +496,25 @@ export class HudOverlay {
     this.bossHpFillEl.className = 'boss-hp-fill';
     bossTrack.append(this.bossHpTrailEl, this.bossHpFillEl);
 
-    this.bossBarEl.append(bossHeader, this.bossDnaRowEl, bossTrack);
+    const staggerRow = document.createElement('div');
+    staggerRow.className = 'boss-stagger-row';
 
-    bottomCenterStack.append(this.orbPromptEl, dnaDock, this.bossBarEl);
+    const staggerTrack = document.createElement('div');
+    staggerTrack.className = 'boss-stagger-track';
+    this.bossStaggerFillEl = document.createElement('div');
+    this.bossStaggerFillEl.className = 'boss-stagger-fill';
+    staggerTrack.appendChild(this.bossStaggerFillEl);
+
+    this.bossStaggerBadgeEl = document.createElement('span');
+    this.bossStaggerBadgeEl.className = 'boss-stagger-badge';
+    this.bossStaggerBadgeEl.textContent = 'STAGGERED • +50% DMG';
+    this.bossStaggerBadgeEl.hidden = true;
+
+    staggerRow.append(staggerTrack, this.bossStaggerBadgeEl);
+
+    this.bossBarEl.append(bossHeader, this.bossDnaRowEl, bossTrack, staggerRow);
+
+    bottomCenterStack.append(this.counterPillEl, this.orbPromptEl, dnaDock, this.bossBarEl);
 
     // Bottom corner bar: Desktop 3-skill bar (bottom-left) + minimal controls hint (bottom-right)
     const bottomBar = document.createElement('div');
@@ -503,10 +556,11 @@ export class HudOverlay {
     const hint = document.createElement('div');
     hint.className = 'hud-panel hud-hint';
     hint.textContent =
-      'WASD: Gerak  •  Mouse: Kamera (Klik/Kanan)  •  Klik/Spasi: Serang  •  1-3/QER: Skill  •  F: Serap';
+      'WASD • Klik/Spasi: Kombo • E: Heavy • Shift: Dodge • 1-3: Skill • F: Serap';
     bottomBar.append(this.skillBarEl, hint);
 
     this.gameplayLayerEl.append(
+      this.perfectDodgeFlashEl,
       this.floatingLayerEl,
       topBar,
       this.toastEl,
@@ -543,6 +597,10 @@ export class HudOverlay {
         this.setColdGauge(coldPercent, isFrozenDebuff, warming),
       ),
       events.on('player:healthChanged', ({ current, max }) => this.setHealth(current, max)),
+      events.on('player:staminaChanged', ({ current, max, exhausted }) =>
+        this.setStamina(current, max, exhausted),
+      ),
+      events.on('combat:counterStateChanged', ({ active }) => this.setCounterReady(active)),
       events.on('player:xpChanged', ({ xp }) => this.setXp(xp)),
       events.on('player:dnaChanged', ({ slots, apexIds, zoneMap }) =>
         this.setDnaSlots(slots, apexIds, zoneMap),
@@ -676,6 +734,41 @@ export class HudOverlay {
       this.lastHpText = hpStr;
       this.hpTextEl.textContent = hpStr;
     }
+  }
+
+  setStamina(current: number, max: number, exhausted: boolean): void {
+    const pct = Math.max(0, Math.min(100, (current / Math.max(1, max)) * 100));
+    const widthStr = `${pct.toFixed(1)}%`;
+    if (widthStr !== this.lastStaminaWidth) {
+      this.lastStaminaWidth = widthStr;
+      this.staminaFillEl.style.width = widthStr;
+    }
+    if (exhausted !== this.lastStaminaExhausted) {
+      this.lastStaminaExhausted = exhausted;
+      this.staminaFillEl.classList.toggle('is-exhausted', exhausted);
+    }
+    const textStr = `${Math.round(current)}`;
+    if (textStr !== this.lastStaminaText) {
+      this.lastStaminaText = textStr;
+      this.staminaTextEl.textContent = textStr;
+    }
+  }
+
+  flashPerfectDodge(): void {
+    if (this.perfectFlashTimeoutId !== null) {
+      window.clearTimeout(this.perfectFlashTimeoutId);
+    }
+    this.perfectDodgeFlashEl.classList.add('is-active');
+    this.perfectFlashTimeoutId = window.setTimeout(() => {
+      this.perfectDodgeFlashEl.classList.remove('is-active');
+      this.perfectFlashTimeoutId = null;
+    }, 360);
+  }
+
+  setCounterReady(active: boolean): void {
+    if (active === this.lastCounterActive) return;
+    this.lastCounterActive = active;
+    this.counterPillEl.classList.toggle('is-visible', active);
   }
 
   setXp(xp: number): void {
@@ -812,12 +905,13 @@ export class HudOverlay {
           .join('');
       }
       this.bossDnaRowEl.hidden = false;
+      this.syncBossStaggerBar(rival.stagger, rival.maxStagger, rival.isStaggered);
       this.bossBarEl.classList.add('is-visible');
       return;
     }
 
     if (!boss || !boss.alive) {
-      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-ghost', 'is-prime', 'is-ice');
+      this.bossBarEl.classList.remove('is-visible', 'is-rival', 'is-ghost', 'is-prime', 'is-ice', 'is-staggered');
       this.bossDnaRowEl.hidden = true;
       return;
     }
@@ -835,7 +929,23 @@ export class HudOverlay {
     this.bossDnaRowEl.hidden = true;
     this.bossHpFillEl.style.width = widthStr;
     this.bossHpTrailEl.style.width = widthStr;
+    this.syncBossStaggerBar(boss.stagger, boss.maxStagger, boss.isStaggered);
     this.bossBarEl.classList.add('is-visible');
+  }
+
+  private syncBossStaggerBar(stagger: number, maxStagger: number, isStaggered: boolean): void {
+    const pct =
+      maxStagger > 0 ? Math.max(0, Math.min(100, (stagger / maxStagger) * 100)) : 0;
+    const widthStr = `${isStaggered ? 100 : pct.toFixed(1)}%`;
+    if (widthStr !== this.lastBossStaggerWidth) {
+      this.lastBossStaggerWidth = widthStr;
+      this.bossStaggerFillEl.style.width = widthStr;
+    }
+    if (isStaggered !== this.lastBossStaggered) {
+      this.lastBossStaggered = isStaggered;
+      this.bossBarEl.classList.toggle('is-staggered', isStaggered);
+      this.bossStaggerBadgeEl.hidden = !isStaggered;
+    }
   }
 
   setSkillCooldowns(slots: readonly SkillSlotHudState[]): void {
@@ -956,7 +1066,19 @@ export class HudOverlay {
     const el = document.createElement('div');
     const kindClass = target === 'player' ? 'player' : kind;
     el.className = `floating-dmg floating-dmg--${kindClass}`;
-    el.textContent = kind === 'crit' ? `-${Math.round(amount)}!` : `-${Math.round(amount)}`;
+    if (kind === 'perfect_dodge') {
+      el.textContent = 'PERFECT DODGE!';
+    } else if (kind === 'armor_crack') {
+      el.textContent = 'ARMOR CRACK!';
+    } else if (kind === 'stagger_break') {
+      el.textContent = 'STAGGERED!';
+    } else if (kind === 'counter') {
+      el.textContent = `COUNTER -${Math.round(amount)}!`;
+    } else if (kind === 'resist') {
+      el.textContent = `-${Math.round(amount)} RES`;
+    } else {
+      el.textContent = kind === 'crit' ? `-${Math.round(amount)}!` : `-${Math.round(amount)}`;
+    }
     this.floatingLayerEl.appendChild(el);
 
     this.floatingTexts.push({

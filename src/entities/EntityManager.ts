@@ -385,6 +385,14 @@ export class EntityManager {
     return orb;
   }
 
+  /** Deterministic QA helper to spawn a specific species or Biome Boss at (x, z). */
+  spawnSpecificAnimal(animalData: AnimalData, x: number, z: number): Animal {
+    const a = new Animal(animalData, x, z, this.assets, 1, 1, 1);
+    this.animals.push(a);
+    this.root.add(a.mesh);
+    return a;
+  }
+
   removeOrb(orb: DnaOrb): void {
     const idx = this.orbs.indexOf(orb);
     if (idx === -1) return;

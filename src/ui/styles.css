@@ -539,11 +539,14 @@ body,
 
 .hud-hint {
   margin-left: auto;
-  padding: 6px 12px;
-  font-size: 11px;
+  max-width: 395px;
+  padding: 6px 10px;
+  font-size: 10.5px;
   font-weight: 500;
+  line-height: 1.3;
+  text-align: right;
   color: rgba(243, 247, 250, 0.78);
-  border-radius: 999px;
+  border-radius: 12px;
 }
 
 /* Floating Damage Text */
@@ -4503,5 +4506,231 @@ body,
   .zone-confirm-btn {
     padding: 7px 9px;
     font-size: 10.5px;
+  }
+}
+
+
+/* ==================== Phase 18: Stamina, Dodge, Counter, Stagger & Armor Crack UI ==================== */
+.hud-row--stamina {
+  gap: 7px;
+  margin-top: -1px;
+}
+
+.hud-icon--stamina {
+  width: 13px;
+  height: 13px;
+  color: #bef264;
+  flex-shrink: 0;
+}
+
+.stamina-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.stamina-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #84cc16 0%, #facc15 100%);
+  transition: width 0.08s linear;
+}
+
+.stamina-fill.is-exhausted {
+  background: linear-gradient(90deg, #64748b 0%, #94a3b8 100%);
+  animation: staminaExhaustPulse 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes staminaExhaustPulse {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 0.92;
+  }
+}
+
+.hud-stamina-value {
+  min-width: 28px;
+  text-align: right;
+  font-size: 10px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #d9f99d;
+}
+
+/* Perfect Dodge Brief Blue-Gold Edge Flash */
+.hud-perfect-dodge-flash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 14;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(56, 232, 255, 0) 52%,
+    rgba(56, 232, 255, 0.28) 82%,
+    rgba(255, 196, 61, 0.52) 100%
+  );
+  transition: opacity 0.26s ease-out;
+}
+
+.hud-perfect-dodge-flash.is-active {
+  opacity: 1;
+  transition: opacity 0.04s ease-in;
+}
+
+/* Counter Ready Golden Banner Pill */
+.hud-counter-pill {
+  display: none;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1.5px solid #ffc43d;
+  background: rgba(28, 18, 4, 0.9);
+  color: #fef08a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  box-shadow: 0 0 18px rgba(255, 196, 61, 0.5);
+  animation: counterPillPulse 0.4s ease-in-out infinite alternate;
+}
+
+.hud-counter-pill.is-visible {
+  display: inline-flex;
+}
+
+@keyframes counterPillPulse {
+  from {
+    transform: scale(0.98);
+  }
+  to {
+    transform: scale(1.04);
+  }
+}
+
+/* Boss / Rival Stagger (Posture) Bar & STAGGERED Badge */
+.boss-stagger-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.boss-stagger-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.boss-stagger-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b 0%, #fde047 100%);
+  transition: width 0.12s ease;
+}
+
+.hud-boss-bar.is-staggered {
+  border-color: #fde047 !important;
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.45);
+}
+
+.hud-boss-bar.is-staggered .boss-stagger-fill {
+  background: linear-gradient(90deg, #fef08a 0%, #ffffff 100%);
+}
+
+.boss-stagger-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #f59e0b 0%, #fde047 100%);
+  color: #1c1002;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  animation: counterPillPulse 0.35s ease-in-out infinite alternate;
+}
+
+/* Phase 18 Floating Combat Callouts */
+.floating-dmg--resist {
+  color: #cbd5e1;
+  font-size: 13px;
+  opacity: 0.88;
+}
+
+.floating-dmg--armor_crack {
+  color: #fb923c;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-shadow: 0 2px 8px rgba(154, 52, 18, 0.9);
+}
+
+.floating-dmg--counter {
+  color: #fde047;
+  font-size: 19px;
+  font-weight: 900;
+  text-shadow: 0 2px 10px rgba(202, 138, 4, 0.95);
+}
+
+.floating-dmg--perfect_dodge {
+  color: #38e8ff;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-shadow: 0 2px 10px rgba(8, 145, 178, 0.95);
+}
+
+.floating-dmg--stagger_break {
+  color: #fef08a;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 0.07em;
+  text-shadow: 0 2px 12px rgba(217, 119, 6, 0.95);
+}
+
+/* Mobile DODGE Button & Counter-Ready Serang Glow */
+.touch-btn--dodge {
+  width: 56px;
+  height: 56px;
+  font-size: 10.5px;
+  background: rgba(14, 55, 76, 0.8);
+  border-color: rgba(56, 232, 255, 0.82);
+  color: #e0faff;
+}
+
+.touch-btn--dodge.is-cooldown {
+  opacity: 0.6;
+}
+
+.touch-btn--attack.is-counter {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.92), rgba(234, 179, 8, 0.92));
+  color: #1c1002;
+  box-shadow: 0 0 22px rgba(255, 196, 61, 0.78);
+}
+
+@media (max-height: 520px) and (orientation: landscape), (pointer: coarse) and (orientation: landscape) {
+  .stamina-track {
+    height: 5px;
+  }
+
+  .hud-stamina-value {
+    font-size: 9px;
+  }
+
+  .touch-btn--dodge {
+    width: 50px;
+    height: 50px;
+    font-size: 9.5px;
+  }
+
+  .touch-primary-row {
+    gap: 8px;
   }
 }

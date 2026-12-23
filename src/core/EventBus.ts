@@ -55,10 +55,23 @@ export interface GameSettings {
   readonly ghostRivalsEnabled: boolean;
 }
 
-export type DamageKind = 'normal' | 'crit' | 'bleed' | 'poison' | 'skill';
+export type DamageKind =
+  | 'normal'
+  | 'crit'
+  | 'bleed'
+  | 'poison'
+  | 'skill'
+  | 'resist'
+  | 'armor_crack'
+  | 'counter'
+  | 'perfect_dodge'
+  | 'stagger_break';
 
 export interface ComputedPlayerStats {
   readonly maxHp: number;
+  readonly maxStamina: number;
+  readonly staminaRegenMult: number;
+  readonly dominantArmColor: number;
   readonly attack: number;
   readonly speed: number;
   readonly armor: number;
@@ -93,6 +106,34 @@ export interface GameEventMap {
   'player:healthChanged': {
     current: number;
     max: number;
+  };
+  'player:staminaChanged': {
+    current: number;
+    max: number;
+    exhausted: boolean;
+  };
+  'combat:dodge': {
+    perfect?: boolean;
+  };
+  'combat:perfectDodge': {
+    worldPos: WorldPoint;
+  };
+  'combat:counterStateChanged': {
+    active: boolean;
+    remaining: number;
+  };
+  'combat:chargeChanged': {
+    progress: number;
+  };
+  'combat:armorResist': {
+    worldPos: WorldPoint;
+  };
+  'combat:armorCrack': {
+    worldPos: WorldPoint;
+  };
+  'combat:staggerBreak': {
+    name: string;
+    worldPos: WorldPoint;
   };
   'player:xpChanged': {
     xp: number;

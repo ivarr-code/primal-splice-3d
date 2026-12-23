@@ -21,9 +21,9 @@ const STEPS: readonly TutorialStepCopy[] = [
     mobile: 'Geser joystick kiri untuk berjalan dan geser area kanan untuk memutar kamera.',
   },
   {
-    title: 'Berburu Mangsa',
-    desktop: 'Dekati hewan Tier 1 lalu tekan Klik Kiri / Spasi untuk mengalahkannya.',
-    mobile: 'Dekati hewan Tier 1 lalu tap tombol Serang untuk mengalahkannya.',
+    title: 'Berburu & Menghindar',
+    desktop: 'Kombo 3-Hit dengan Klik Kiri / Spasi, tahan/E untuk Heavy, dan tekan Shift / Klik Kanan untuk Dodge!',
+    mobile: 'Tap Serang untuk Kombo 3-Hit, tahan untuk Heavy, dan tap tombol DODGE untuk menghindar!',
   },
   {
     title: 'Serap DNA & Mutasi',

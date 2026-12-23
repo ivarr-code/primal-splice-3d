@@ -312,6 +312,12 @@ export class RivalChimera {
   stunTimer = 0;
   slowTimer = 0;
   armorShredTimer = 0;
+  // Rival / Ghost / Prime Sovereign Stagger (Posture) Bar
+  readonly maxStagger: number;
+  stagger = 0;
+  staggerDecayDelay = 0;
+  staggeredTimer = 0;
+  staggerImmuneTimer = 0;
   voiceCooldownTimer = 2.0;
 
   // Parabolic Sky Dive leap state (Prime Sovereign)
@@ -397,6 +403,7 @@ export class RivalChimera {
     this.visualScale = scales[this.level];
     this.maxHp = Math.round(baseHps[this.level] * hpMult);
     this.hp = this.maxHp;
+    this.maxStagger = this.isPrime ? 190 : 85 + this.level * 22;
     this.attack = Math.round(baseAtks[this.level] * atkMult);
     this.speed = baseSpds[this.level] * spdMult;
     this.collisionRadius = this.isPrime ? 1.45 : 0.72 * this.visualScale;
@@ -567,10 +574,56 @@ export class RivalChimera {
     return results;
   }
 
+  get isStaggered(): boolean {
+    return this.staggeredTimer > 0;
+  }
+
+  /** Accumulates Rival/Prime Stagger; returns true when Stagger reaches 100% (3.2s break!). */
+  addStagger(amount: number): boolean {
+    if (!this.alive || amount <= 0 || this.staggeredTimer > 0 || this.staggerImmuneTimer > 0) {
+      return false;
+    }
+    this.stagger = Math.min(this.maxStagger, this.stagger + amount);
+    this.staggerDecayDelay = 4.5;
+    if (this.stagger >= this.maxStagger) {
+      this.staggeredTimer = 3.2;
+      this.aiState = 'hunt';
+      this.telegraphTimer = 0;
+      this.pendingSkill = null;
+      return true;
+    }
+    return false;
+  }
+
+  updateStaggerTimers(dt: number): void {
+    if (this.staggeredTimer > 0) {
+      this.staggeredTimer = Math.max(0, this.staggeredTimer - dt);
+      if (this.staggeredTimer <= 0) {
+        this.stagger = 0;
+        this.staggerImmuneTimer = 3.0;
+      }
+      return;
+    }
+    if (this.staggerImmuneTimer > 0) {
+      this.staggerImmuneTimer = Math.max(0, this.staggerImmuneTimer - dt);
+      return;
+    }
+    if (this.stagger > 0) {
+      if (this.staggerDecayDelay > 0) {
+        this.staggerDecayDelay = Math.max(0, this.staggerDecayDelay - dt);
+      } else {
+        this.stagger = Math.max(0, this.stagger - this.maxStagger * 0.08 * dt);
+      }
+    }
+  }
+
   /** Applies combat damage, checks Prime Sovereign Phase 2 threshold, returns true if defeated. */
   takeDamage(amount: number, dirX: number, dirZ: number, knockbackForce: number): boolean {
     if (!this.alive) return false;
-    let dmg = this.armorShredTimer > 0 ? Math.round(amount * 1.3) : amount;
+    let mult = 1.0;
+    if (this.armorShredTimer > 0) mult *= 1.3;
+    if (this.staggeredTimer > 0) mult *= 1.5;
+    let dmg = Math.round(amount * mult);
     if (this.shellGuardTimer > 0) {
       dmg = Math.max(1, Math.round(dmg * 0.45));
     }
@@ -642,10 +695,22 @@ export class RivalChimera {
     const lunge = this.lungeTimer > 0 ? Math.sin((this.lungeTimer / 0.24) * Math.PI) : 0;
     const isRoaring = this.aiState === 'enrage_roar' || this.aiState === 'skill_telegraph';
 
-    this.rig.bodyPivot.position.set(0, dropY + bob, lunge * 0.35);
+    this.rig.bodyPivot.position.set(
+      0,
+      this.staggeredTimer > 0 ? dropY - 0.28 : dropY + bob,
+      lunge * 0.35,
+    );
     this.rig.torsoGroup.rotation.set(
-      isRoaring ? torsoPitch - 0.3 : torsoPitch + lunge * 0.22,
-      isLow ? Math.sin(this.animCycle) * 0.22 * speedNorm : 0,
+      this.staggeredTimer > 0
+        ? torsoPitch + 0.52
+        : isRoaring
+          ? torsoPitch - 0.3
+          : torsoPitch + lunge * 0.22,
+      this.staggeredTimer > 0
+        ? Math.sin(this.animCycle * 3.5) * 0.12
+        : isLow
+          ? Math.sin(this.animCycle) * 0.22 * speedNorm
+          : 0,
       0,
     );
     this.rig.headGroup.rotation.set(isRoaring ? headCounter - 0.35 : headCounter, 0, 0);

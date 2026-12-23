@@ -44,13 +44,20 @@ export class AudioSystem {
 
     this.unsubscribers.push(
       this.events.on('combat:swing', () => this.playSlash()),
+      this.events.on('combat:dodge', () => this.playDodgeWhoosh()),
+      this.events.on('combat:perfectDodge', () => this.playPerfectDodgeWarp()),
+      this.events.on('combat:armorResist', () => this.playArmorResistThud()),
+      this.events.on('combat:armorCrack', () => this.playArmorCrack()),
+      this.events.on('combat:staggerBreak', () => this.playStaggerBreak()),
       this.events.on('combat:damage', ({ target, kind }) => {
         if (target === 'player') {
           this.playPlayerHurt();
         } else if (kind === 'bleed' || kind === 'poison') {
           this.playDotTick(kind === 'poison');
+        } else if (kind === 'resist' || kind === 'armor_crack' || kind === 'perfect_dodge' || kind === 'stagger_break') {
+          // Dedicated combat SFX handles these cleanly
         } else {
-          this.playHitImpact(kind === 'crit' || kind === 'skill');
+          this.playHitImpact(kind === 'crit' || kind === 'skill' || kind === 'counter');
         }
       }),
       this.events.on('combat:animalDefeated', ({ animal }) => {
@@ -417,6 +424,45 @@ export class AudioSystem {
     if (!this.canPlay()) return;
     this.playNoiseBurst(0.11, 2100, 480, 0.22, 'bandpass');
     this.playTone('triangle', 320, 140, 0.08, 0.12);
+  }
+
+  private playDodgeWhoosh(): void {
+    if (!this.canPlay()) return;
+    this.playNoiseBurst(0.16, 1500, 380, 0.24, 'bandpass');
+    this.playTone('sine', 260, 110, 0.12, 0.12);
+  }
+
+  private playPerfectDodgeWarp(): void {
+    if (!this.canPlay()) return;
+    // Iconic crystalline time-warp shimmer + deep slow-mo pitch drop!
+    this.playTone('sine', 1320, 1760, 0.22, 0.22, 0);
+    this.playTone('triangle', 880, 1174.66, 0.28, 0.18, 0.03);
+    this.playTone('sine', 210, 58, 0.34, 0.34, 0);
+    this.playNoiseBurst(0.24, 3200, 420, 0.16, 'bandpass');
+  }
+
+  private playArmorResistThud(): void {
+    if (!this.canPlay()) return;
+    // Dull metallic/stone deflection clank
+    this.playTone('triangle', 220, 155, 0.09, 0.24);
+    this.playNoiseBurst(0.06, 950, 380, 0.18, 'bandpass');
+  }
+
+  private playArmorCrack(): void {
+    if (!this.canPlay()) return;
+    // Sharp armor shatter crunch
+    this.playNoiseBurst(0.18, 3400, 620, 0.32, 'bandpass');
+    this.playTone('sawtooth', 480, 110, 0.16, 0.24);
+    this.playTone('triangle', 880, 340, 0.14, 0.2, 0.02);
+  }
+
+  private playStaggerBreak(): void {
+    if (!this.canPlay()) return;
+    // Dramatic heavy posture-shatter bell + bass impact
+    this.playTone('sine', 140, 38, 0.42, 0.44, 0);
+    this.playTone('triangle', 587.33, 293.66, 0.38, 0.26, 0.02);
+    this.playTone('sine', 1174.66, 880, 0.36, 0.18, 0.04);
+    this.playNoiseBurst(0.22, 2600, 320, 0.28, 'bandpass');
   }
 
   private playHitImpact(heavy: boolean): void {

@@ -72,6 +72,10 @@ export class TouchControls {
   private readonly skillsWrapEl: HTMLElement;
   private readonly primaryRowEl: HTMLElement;
   private readonly attackBtnEl: HTMLButtonElement;
+  private readonly attackLabelEl: HTMLElement;
+  private readonly attackChargeMaskEl: HTMLElement;
+  private readonly dodgeBtnEl: HTMLButtonElement;
+  private readonly dodgeCdMaskEl: HTMLElement;
   private readonly absorbBtnEl: HTMLButtonElement;
   private readonly skillBtns: TouchSkillBtnRefs[] = [];
   private readonly rotateOverlayEl: HTMLElement;
@@ -117,7 +121,14 @@ export class TouchControls {
   private readonly onCamPreventTouchBound: (e: TouchEvent) => void;
 
   private readonly onAttackDownBound: (e: PointerEvent) => void;
+  private readonly onAttackUpBound: (e: PointerEvent) => void;
+  private readonly onDodgeDownBound: (e: PointerEvent) => void;
   private readonly onAbsorbDownBound: (e: PointerEvent) => void;
+  private attackPointerId: number | null = null;
+  private lastDodgeDisabled = false;
+  private lastDodgeCdPct = -1;
+  private lastChargePct = -1;
+  private lastCounterActive = false;
   private readonly onFirstTouchBound: () => void;
   private readonly onOrientationEvalBound: () => void;
   private readonly onKeepPortraitClickBound: () => void;
@@ -185,12 +196,27 @@ export class TouchControls {
     this.absorbBtnEl.textContent = 'Serap';
     this.absorbBtnEl.disabled = true;
 
+    this.dodgeBtnEl = document.createElement('button');
+    this.dodgeBtnEl.type = 'button';
+    this.dodgeBtnEl.className = 'touch-btn touch-btn--dodge';
+    const dodgeLabel = document.createElement('span');
+    dodgeLabel.className = 'touch-skill-label';
+    dodgeLabel.textContent = 'DODGE';
+    this.dodgeCdMaskEl = document.createElement('span');
+    this.dodgeCdMaskEl.className = 'touch-skill-cd-mask';
+    this.dodgeBtnEl.append(dodgeLabel, this.dodgeCdMaskEl);
+
     this.attackBtnEl = document.createElement('button');
     this.attackBtnEl.type = 'button';
     this.attackBtnEl.className = 'touch-btn touch-btn--attack';
-    this.attackBtnEl.textContent = 'Serang';
+    this.attackLabelEl = document.createElement('span');
+    this.attackLabelEl.className = 'touch-skill-label';
+    this.attackLabelEl.textContent = 'Serang';
+    this.attackChargeMaskEl = document.createElement('span');
+    this.attackChargeMaskEl.className = 'touch-skill-cd-mask';
+    this.attackBtnEl.append(this.attackLabelEl, this.attackChargeMaskEl);
 
-    this.primaryRowEl.append(this.absorbBtnEl, this.attackBtnEl);
+    this.primaryRowEl.append(this.absorbBtnEl, this.dodgeBtnEl, this.attackBtnEl);
     this.actionsEl.append(this.skillsWrapEl, this.primaryRowEl);
     this.container.append(this.cameraPadEl, this.zoneEl, this.actionsEl);
 
@@ -237,6 +263,8 @@ export class TouchControls {
     };
 
     this.onAttackDownBound = this.handleAttackDown.bind(this);
+    this.onAttackUpBound = this.handleAttackUp.bind(this);
+    this.onDodgeDownBound = this.handleDodgeDown.bind(this);
     this.onAbsorbDownBound = this.handleAbsorbDown.bind(this);
     this.onFirstTouchBound = this.show.bind(this);
     this.onOrientationEvalBound = () => {
@@ -285,6 +313,9 @@ export class TouchControls {
     }
 
     this.attackBtnEl.addEventListener('pointerdown', this.onAttackDownBound);
+    this.attackBtnEl.addEventListener('pointerup', this.onAttackUpBound);
+    this.attackBtnEl.addEventListener('pointercancel', this.onAttackUpBound);
+    this.dodgeBtnEl.addEventListener('pointerdown', this.onDodgeDownBound);
     this.absorbBtnEl.addEventListener('pointerdown', this.onAbsorbDownBound);
 
     if (this.detectTouchDevice()) {
@@ -337,6 +368,37 @@ export class TouchControls {
   setInteractAvailable(available: boolean): void {
     this.absorbBtnEl.disabled = !available;
     this.absorbBtnEl.classList.toggle('is-ready', available);
+  }
+
+  updateDodgeState(cooldownRem: number, cooldownTotal: number, canAfford: boolean): void {
+    const onCd = cooldownRem > 0.04;
+    const disabled = onCd || !canAfford;
+    if (disabled !== this.lastDodgeDisabled) {
+      this.lastDodgeDisabled = disabled;
+      this.dodgeBtnEl.disabled = disabled;
+      this.dodgeBtnEl.classList.toggle('is-cooldown', disabled);
+    }
+    const pct = onCd ? Math.round((cooldownRem / Math.max(0.1, cooldownTotal)) * 100) : 0;
+    if (pct !== this.lastDodgeCdPct) {
+      this.lastDodgeCdPct = pct;
+      this.dodgeCdMaskEl.style.background =
+        pct > 0 ? `conic-gradient(rgba(10, 16, 24, 0.78) ${pct}%, transparent 0%)` : 'none';
+    }
+  }
+
+  setAttackChargeProgress(progress: number): void {
+    const pct = Math.round(Math.max(0, Math.min(1, progress)) * 100);
+    if (pct === this.lastChargePct) return;
+    this.lastChargePct = pct;
+    this.attackChargeMaskEl.style.background =
+      pct > 0 ? `conic-gradient(rgba(255, 196, 61, 0.58) ${pct}%, transparent 0%)` : 'none';
+  }
+
+  setCounterReady(active: boolean): void {
+    if (active === this.lastCounterActive) return;
+    this.lastCounterActive = active;
+    this.attackBtnEl.classList.toggle('is-counter', active);
+    this.attackLabelEl.textContent = active ? 'COUNTER' : 'Serang';
   }
 
   updateSkills(slots: readonly SkillSlotHudState[]): void {
@@ -412,6 +474,9 @@ export class TouchControls {
     this.cameraPadEl.removeEventListener('pointercancel', this.onCamPointerUpBound);
 
     this.attackBtnEl.removeEventListener('pointerdown', this.onAttackDownBound);
+    this.attackBtnEl.removeEventListener('pointerup', this.onAttackUpBound);
+    this.attackBtnEl.removeEventListener('pointercancel', this.onAttackUpBound);
+    this.dodgeBtnEl.removeEventListener('pointerdown', this.onDodgeDownBound);
     this.absorbBtnEl.removeEventListener('pointerdown', this.onAbsorbDownBound);
     for (const ref of this.skillBtns) {
       ref.btn.removeEventListener('pointerdown', ref.handler);
@@ -464,7 +529,35 @@ export class TouchControls {
   private handleAttackDown(e: PointerEvent): void {
     e.preventDefault();
     e.stopPropagation();
-    this.input.triggerTouchAttack();
+    this.attackPointerId = e.pointerId;
+    try {
+      this.attackBtnEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events
+    }
+    this.input.setTouchAttackHeld(true);
+  }
+
+  private handleAttackUp(e: PointerEvent): void {
+    if (this.attackPointerId !== null && e.pointerId !== this.attackPointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      if (this.attackBtnEl.hasPointerCapture(e.pointerId)) {
+        this.attackBtnEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    this.attackPointerId = null;
+    this.input.setTouchAttackHeld(false);
+  }
+
+  private handleDodgeDown(e: PointerEvent): void {
+    e.preventDefault();
+    e.stopPropagation();
+    if (this.dodgeBtnEl.disabled) return;
+    this.input.triggerTouchDodge();
   }
 
   private handleAbsorbDown(e: PointerEvent): void {

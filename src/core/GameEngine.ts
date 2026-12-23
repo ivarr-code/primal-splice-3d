@@ -9,7 +9,7 @@ import { WorldGenerator } from '../world/WorldGenerator';
 import { ANIMAL_BY_ID, type AnimalId, type BodyZone } from '../data/animals';
 import { getHeight } from '../world/TerrainHeight';
 import { EntityManager } from '../entities/EntityManager';
-import { Player } from '../entities/Player';
+import { DODGE_STAMINA_COST, Player } from '../entities/Player';
 import { AnimalAISystem } from '../systems/AnimalAISystem';
 import { AudioSystem } from '../systems/AudioSystem';
 import { CameraRig } from '../systems/CameraRig';
@@ -110,9 +110,12 @@ export class GameEngine {
   private lastTimestamp = 0;
   private elapsedSeconds = 0;
   private hitstopTimer = 0;
+  private perfectDodgeSlowMoTimer = 0;
   private timeScale = 1.0;
   private readonly perfDebugEnabled: boolean;
   private readonly testGhostEnabled: boolean;
+  private readonly testBossEnabled: boolean;
+  private readonly testRhinoEnabled: boolean;
   private readonly testDnaIds: AnimalId[];
   private readonly testOrbIds: AnimalId[];
   private readonly testStormEnabled: boolean;
@@ -173,6 +176,8 @@ export class GameEngine {
     const urlParams = new URLSearchParams(window.location.search);
     this.perfDebugEnabled = urlParams.get('perf') === '1';
     this.testGhostEnabled = urlParams.get('testGhost') === '1';
+    this.testBossEnabled = urlParams.get('testBoss') === '1';
+    this.testRhinoEnabled = urlParams.get('testRhino') === '1';
     this.testStormEnabled = urlParams.get('testStorm') === '1';
     const rawTestDna = urlParams.get('testDna');
     this.testDnaIds = rawTestDna
@@ -388,6 +393,19 @@ export class GameEngine {
       }),
       this.events.on('skill:cooldowns', ({ slots }) => {
         this.touchControls.updateSkills(slots);
+      }),
+      this.events.on('combat:perfectDodge', () => {
+        if (this.mode === 'playing') {
+          this.perfectDodgeSlowMoTimer = 0.35;
+          this.timeScale = 0.28;
+          this.hud.flashPerfectDodge();
+        }
+      }),
+      this.events.on('combat:counterStateChanged', ({ active }) => {
+        this.touchControls.setCounterReady(active);
+      }),
+      this.events.on('combat:chargeChanged', ({ progress }) => {
+        this.touchControls.setAttackChargeProgress(progress);
       }),
       this.events.on('engine:timeScaleChanged', ({ timeScale }) => {
         this.timeScale = timeScale;
@@ -824,6 +842,7 @@ export class GameEngine {
     this.apexKills = 0;
     this.autoSaveAccum = 0;
     this.hitstopTimer = 0;
+    this.perfectDodgeSlowMoTimer = 0;
     this.victorySlowMoTimer = 0;
     this.timeScale = 1.0;
 
@@ -854,6 +873,18 @@ export class GameEngine {
           const oz = this.player.position.z - Math.cos(angle) * dist;
           this.entities.spawnDnaOrb(orbData, ox, oz, false);
         }
+      }
+    }
+    if (this.testBossEnabled) {
+      const bossData = ANIMAL_BY_ID['boss_alpha_bear'];
+      if (bossData) {
+        this.entities.spawnSpecificAnimal(bossData, this.player.position.x, this.player.position.z - 6.2);
+      }
+    }
+    if (this.testRhinoEnabled) {
+      const rhinoData = ANIMAL_BY_ID['rhino'];
+      if (rhinoData) {
+        this.entities.spawnSpecificAnimal(rhinoData, this.player.position.x, this.player.position.z - 3.0);
       }
     }
     this.dayNight.setPrimeShowdown(false);
@@ -899,6 +930,7 @@ export class GameEngine {
     this.apexKills = snap.apexKills;
     this.autoSaveAccum = 0;
     this.hitstopTimer = 0;
+    this.perfectDodgeSlowMoTimer = 0;
     this.victorySlowMoTimer = 0;
     this.timeScale = 1.0;
 
@@ -1312,6 +1344,14 @@ export class GameEngine {
       return;
     }
 
+    // Advance wall-clock Perfect Dodge Slow-Motion timer (0.35s real time) so timeScale NEVER gets stuck!
+    if (this.perfectDodgeSlowMoTimer > 0) {
+      this.perfectDodgeSlowMoTimer = Math.max(0, this.perfectDodgeSlowMoTimer - dt);
+      if (this.perfectDodgeSlowMoTimer <= 0 && this.victorySlowMoTimer <= 0) {
+        this.timeScale = 1.0;
+      }
+    }
+
     const simDt = dt * this.timeScale;
     this.elapsedSeconds += simDt;
 
@@ -1510,6 +1550,11 @@ export class GameEngine {
       }
     }
     this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
+    this.touchControls.updateDodgeState(
+      this.player.dodgeCooldownRemaining,
+      this.player.dodgeCooldownTotal,
+      this.player.canSpendStamina(DODGE_STAMINA_COST),
+    );
     this.hud.updateBossBar(
       this.mode === 'playing' ? this.entities.findNearbyBoss(this.player.position, 28) : null,
       this.mode === 'playing' && rivalInDuelRange ? activeRival : null,

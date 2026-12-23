@@ -4,6 +4,7 @@ import {
   BODY_ZONES,
   computeZoneMutationEffect,
   getDefaultBodyZoneForSpecies,
+  getLegsStaminaBonus,
   hexToCss,
   isOptimalZoneForSpecies,
   SYNERGIES,
@@ -371,9 +372,17 @@ export class MutationSystem {
     const visualScale = 1.0 + count * 0.068 + avgPurity * 0.03;
     const cameraScale = 1.0 + count * 0.092 + avgPurity * 0.03;
 
+    const legsSlot = map.legs;
+    const legsStam = getLegsStaminaBonus(legsSlot ? legsSlot.animal.id : null, legsSlot?.level ?? 1);
+    const maxStamina = 100 + legsStam.maxStaminaBonus;
+    const dominantArmColor = map.arms ? map.arms.animal.accentColor : 0x5eead4;
+
     return {
       stats: {
         maxHp,
+        maxStamina,
+        staminaRegenMult: legsStam.staminaRegenMult,
+        dominantArmColor,
         attack,
         speed,
         armor,

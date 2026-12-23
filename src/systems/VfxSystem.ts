@@ -116,6 +116,16 @@ export class VfxSystem {
   private readonly arcNormalGeo: THREE.BufferGeometry;
   private readonly arcClawGeo: THREE.BufferGeometry;
   private readonly arcWhipGeo: THREE.BufferGeometry;
+  private readonly chargeRingGeo: THREE.RingGeometry;
+  private readonly chargeRingMat: THREE.MeshBasicMaterial;
+  private readonly chargeRingMesh: THREE.Mesh;
+  private readonly afterimageGeo: THREE.CapsuleGeometry;
+  private readonly activeAfterimages: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    age: number;
+    duration: number;
+  }> = [];
   private readonly activeSlashes: SlashVfx[] = [];
 
   private readonly dummy = new THREE.Object3D();
@@ -215,10 +225,27 @@ export class VfxSystem {
     this.fireflyMesh.instanceMatrix.needsUpdate = true;
     this.root.add(this.fireflyMesh);
 
-    // 3. Shared slash arc geometries per mutation archetype
+    // 3. Shared slash arc geometries per mutation archetype + Heavy Charge Ring + Afterimage silhouette
     this.arcNormalGeo = buildCrescentGeometry(1.15, 2.85, 128);
     this.arcClawGeo = buildCrescentGeometry(1.25, 3.25, 165);
     this.arcWhipGeo = buildCrescentGeometry(0.95, 3.55, 92);
+
+    this.chargeRingGeo = new THREE.RingGeometry(0.78, 1.04, 24);
+    this.chargeRingGeo.rotateX(-Math.PI / 2);
+    this.chargeRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.chargeRingMesh = new THREE.Mesh(this.chargeRingGeo, this.chargeRingMat);
+    this.chargeRingMesh.visible = false;
+    this.chargeRingMesh.renderOrder = 4;
+    this.root.add(this.chargeRingMesh);
+
+    this.afterimageGeo = new THREE.CapsuleGeometry(0.38, 0.95, 4, 8);
 
     scene.add(this.root);
   }
@@ -401,6 +428,39 @@ export class VfxSystem {
     if (dustDirty) {
       this.dustMesh.instanceMatrix.needsUpdate = true;
     }
+  }
+
+  /** Shows & scales the Charged Heavy ring smoothly beneath the player (zero per-frame allocations). */
+  setChargeRing(playerPos: THREE.Vector3, progress: number): void {
+    if (progress <= 0.02) {
+      this.chargeRingMesh.visible = false;
+      return;
+    }
+    this.chargeRingMesh.visible = true;
+    this.chargeRingMesh.position.set(playerPos.x, playerPos.y + 0.14, playerPos.z);
+    const s = 0.65 + progress * 1.15;
+    this.chargeRingMesh.scale.set(s, 1, s);
+    this.chargeRingMesh.rotation.y += 0.09;
+    this.chargeRingMat.color.setHex(progress > 0.8 ? 0xfff08a : 0xf59e0b);
+    this.chargeRingMat.opacity = 0.35 + progress * 0.55;
+  }
+
+  /** Spawns a brief cyan-gold afterimage ghost silhouette + shimmer burst at the Perfect Dodge origin! */
+  spawnPerfectDodgeAfterimage(origin: THREE.Vector3, yaw: number): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(this.afterimageGeo, mat);
+    mesh.position.set(origin.x, origin.y + 0.95, origin.z);
+    mesh.rotation.y = yaw;
+    this.root.add(mesh);
+    this.activeAfterimages.push({ mesh, mat, age: 0, duration: 0.42 });
+
+    this.spawnDustRing(origin.x, origin.y, origin.z, 2.2, 0x38e8ff, 14);
   }
 
   /** Spawns a mutation-themed melee slash arc matching the chimera's dominant offensive DNA. */
@@ -620,7 +680,21 @@ export class VfxSystem {
       this.fireflyMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 4. Update active mutation slash arcs
+    // 4. Update active mutation slash arcs & Perfect Dodge afterimages
+    for (let i = this.activeAfterimages.length - 1; i >= 0; i--) {
+      const a = this.activeAfterimages[i];
+      a.age += dt;
+      const t = a.age / a.duration;
+      if (t >= 1) {
+        this.activeAfterimages.splice(i, 1);
+        this.root.remove(a.mesh);
+        a.mat.dispose();
+      } else {
+        a.mat.opacity = (1 - t) * 0.72;
+        a.mesh.scale.setScalar(1 + t * 0.22);
+      }
+    }
+
     for (let i = this.activeSlashes.length - 1; i >= 0; i--) {
       const s = this.activeSlashes[i];
       s.age += dt;
@@ -639,16 +713,24 @@ export class VfxSystem {
   }
 
   dispose(): void {
-    this.root.remove(this.dustMesh, this.rippleMesh, this.fireflyMesh);
+    this.root.remove(this.dustMesh, this.rippleMesh, this.fireflyMesh, this.chargeRingMesh);
     this.dustGeo.dispose();
     this.dustMat.dispose();
     this.rippleGeo.dispose();
     this.rippleMat.dispose();
     this.fireflyGeo.dispose();
     this.fireflyMat.dispose();
+    this.chargeRingGeo.dispose();
+    this.chargeRingMat.dispose();
+    this.afterimageGeo.dispose();
     this.arcNormalGeo.dispose();
     this.arcClawGeo.dispose();
     this.arcWhipGeo.dispose();
+    for (const a of this.activeAfterimages) {
+      this.root.remove(a.mesh);
+      a.mat.dispose();
+    }
+    this.activeAfterimages.length = 0;
     for (const s of this.activeSlashes) {
       this.root.remove(s.group);
       for (const m of s.materials) m.dispose();

@@ -10,6 +10,7 @@ export interface CameraLookDelta {
 
 export interface AttackRequest {
   fromPointer: boolean;
+  heavy: boolean;
 }
 
 const TRACKED_CODES = new Set([
@@ -22,6 +23,8 @@ const TRACKED_CODES = new Set([
   'ArrowLeft',
   'ArrowRight',
   'Space',
+  'ShiftLeft',
+  'ShiftRight',
   'KeyF',
   'Digit1',
   'Digit2',
@@ -31,11 +34,11 @@ const TRACKED_CODES = new Set([
   'KeyR',
 ]);
 
+// KeyE is dedicated to Charged Heavy Strike on Desktop; Skills stay 1/Q, 2, 3/R.
 const SKILL_KEY_MAP: Readonly<Record<string, number>> = {
   Digit1: 0,
   KeyQ: 0,
   Digit2: 1,
-  KeyE: 1,
   Digit3: 2,
   KeyR: 2,
 };
@@ -44,14 +47,16 @@ const MOUSE_SENSITIVITY = 0.0028;
 const TOUCH_LOOK_SENSITIVITY = 0.0052;
 const MOUSE_SPIKE_CLAMP = 95;
 const TOUCH_SPIKE_CLAMP = 48;
+const CHARGE_HEAVY_THRESHOLD_SEC = 0.45;
+const RIGHT_CLICK_DODGE_MAX_MS = 230;
+const RIGHT_CLICK_DODGE_MAX_PX = 9;
 
 /**
  * Unified desktop & mobile input manager:
- * - Keyboard WASD/Arrows movement (normalized), Space/Click melee, F absorb, 1-3/QER skills
+ * - WASD/Arrows movement (normalized), Left-Click/Space combo attack (tap = Light, hold >= 0.45s = Charged Heavy),
+ *   E = instant Charged Heavy, Shift / Right-Click tap = Dodge-Roll, F = absorb, 1/Q, 2, 3/R = skills
  * - Desktop Pointer Lock on canvas click + Right-Click drag camera look fallback + mouse wheel zoom
- * - Mobile Virtual Joystick vector + coalesced multi-touch camera look pixel accumulator
- *   (decoupled from camera math so Android touchmove never stutters)
- * - Automatically exits Pointer Lock whenever inputLocked becomes true (modals/menus/gameover)
+ * - Mobile Virtual Joystick + coalesced multi-touch camera drag + Serang (tap/hold heavy) + DODGE + Serap + 3 Skills
  */
 export class InputManager {
   private readonly pressedKeys = new Set<string>();
@@ -62,13 +67,22 @@ export class InputManager {
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
   private sensitivityMultiplier = 1.0;
+
   private pendingAttack: AttackRequest | null = null;
+  private pendingDodge = false;
   private pendingInteract = false;
   private pendingSkillIndex: number | null = null;
   private inputLocked = false;
 
+  // Hold-to-charge heavy attack state (shared across mouse LMB, Space, and mobile Serang button)
+  private attackHoldSource: 'mouse' | 'space' | 'touch' | null = null;
+  private attackHoldDuration = 0;
+  private heavyAutoFired = false;
+
   private pointerLocked = false;
   private rightMouseDown = false;
+  private rightDownTimeMs = 0;
+  private rightDragDistPx = 0;
   private lastMouseX = 0;
   private lastMouseY = 0;
 
@@ -133,8 +147,12 @@ export class InputManager {
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
       this.pendingAttack = null;
+      this.pendingDodge = false;
       this.pendingInteract = false;
       this.pendingSkillIndex = null;
+      this.attackHoldSource = null;
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
     }
   }
 
@@ -153,10 +171,6 @@ export class InputManager {
     this.sensitivityMultiplier = Math.max(0.5, Math.min(2.0, multiplier));
   }
 
-  /**
-   * Accumulates right-screen touch drag pixel deltas with Android spike clamping (±48px per sample).
-   * Camera rotation itself is applied once per render frame inside GameEngine/CameraRig.
-   */
   addTouchLookDelta(dx: number, dy: number): void {
     if (this.inputLocked) return;
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
@@ -177,9 +191,57 @@ export class InputManager {
     return out;
   }
 
+  /** Advances hold-to-charge heavy timer each frame and auto-fires Heavy Strike once >= 0.45s. */
+  tickAttackCharge(dt: number): number {
+    if (this.inputLocked || !this.attackHoldSource) {
+      this.attackHoldDuration = 0;
+      return 0;
+    }
+    if (this.heavyAutoFired) {
+      return 0;
+    }
+    this.attackHoldDuration += dt;
+    if (this.attackHoldDuration >= CHARGE_HEAVY_THRESHOLD_SEC) {
+      this.heavyAutoFired = true;
+      this.pendingAttack = {
+        fromPointer: this.attackHoldSource === 'mouse',
+        heavy: true,
+      };
+      return 0;
+    }
+    // Only surface visible charge progress after a brief 0.12s hold so quick taps feel instant
+    if (this.attackHoldDuration < 0.12) return 0;
+    return Math.min(
+      1,
+      (this.attackHoldDuration - 0.12) / (CHARGE_HEAVY_THRESHOLD_SEC - 0.12),
+    );
+  }
+
   triggerTouchAttack(): void {
     if (this.inputLocked) return;
-    this.pendingAttack = { fromPointer: false };
+    this.pendingAttack = { fromPointer: false, heavy: false };
+  }
+
+  setTouchAttackHeld(held: boolean): void {
+    if (this.inputLocked) return;
+    if (held) {
+      this.attackHoldSource = 'touch';
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
+    } else if (this.attackHoldSource === 'touch') {
+      const wasHeavy = this.heavyAutoFired || this.attackHoldDuration >= CHARGE_HEAVY_THRESHOLD_SEC;
+      if (!this.heavyAutoFired) {
+        this.pendingAttack = { fromPointer: false, heavy: wasHeavy };
+      }
+      this.attackHoldSource = null;
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
+    }
+  }
+
+  triggerTouchDodge(): void {
+    if (this.inputLocked) return;
+    this.pendingDodge = true;
   }
 
   triggerTouchInteract(): void {
@@ -199,6 +261,16 @@ export class InputManager {
     }
     const req = this.pendingAttack;
     this.pendingAttack = null;
+    return req;
+  }
+
+  consumeDodgeRequest(): boolean {
+    if (this.inputLocked) {
+      this.pendingDodge = false;
+      return false;
+    }
+    const req = this.pendingDodge;
+    this.pendingDodge = false;
     return req;
   }
 
@@ -222,10 +294,6 @@ export class InputManager {
     return idx;
   }
 
-  /**
-   * Returns local input axes where x = right(+)/left(-) and z = backward(+)/forward(-).
-   * Player/GameEngine transforms this vector relative to the camera's horizontal yaw.
-   */
   getMoveVector(out: MoveVector = { x: 0, z: 0 }): MoveVector {
     if (this.inputLocked) {
       out.x = 0;
@@ -306,9 +374,25 @@ export class InputManager {
       e.preventDefault();
     }
 
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (!e.repeat) {
+        this.pendingDodge = true;
+      }
+      return;
+    }
+
+    if (e.code === 'KeyE') {
+      if (!e.repeat) {
+        this.pendingAttack = { fromPointer: false, heavy: true };
+      }
+      return;
+    }
+
     if (e.code === 'Space') {
       if (!e.repeat) {
-        this.pendingAttack = { fromPointer: false };
+        this.attackHoldSource = 'space';
+        this.attackHoldDuration = 0;
+        this.heavyAutoFired = false;
       }
       return;
     }
@@ -333,27 +417,55 @@ export class InputManager {
 
   private handleKeyUp(e: KeyboardEvent): void {
     this.pressedKeys.delete(e.code);
+    if (e.code === 'Space' && this.attackHoldSource === 'space') {
+      const wasHeavy = this.heavyAutoFired || this.attackHoldDuration >= CHARGE_HEAVY_THRESHOLD_SEC;
+      if (!this.heavyAutoFired) {
+        this.pendingAttack = { fromPointer: false, heavy: wasHeavy };
+      }
+      this.attackHoldSource = null;
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
+    }
   }
 
   private handlePointerDown(e: PointerEvent): void {
     if (this.inputLocked || e.pointerType !== 'mouse') return;
 
     if (e.button === 0) {
-      // Lock pointer on canvas click for seamless behind-the-back TPS mouse look + attack
       if (!this.pointerLocked) {
         this.requestPointerLockSafely();
       }
-      this.pendingAttack = { fromPointer: true };
+      this.attackHoldSource = 'mouse';
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
     } else if (e.button === 2) {
-      // Fallback: Right-click drag rotates camera even without Pointer Lock
       this.rightMouseDown = true;
+      this.rightDownTimeMs = performance.now();
+      this.rightDragDistPx = 0;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
     }
   }
 
   private handlePointerUp(e: PointerEvent): void {
-    if (e.button === 2) {
+    if (e.button === 0 && this.attackHoldSource === 'mouse') {
+      const wasHeavy = this.heavyAutoFired || this.attackHoldDuration >= CHARGE_HEAVY_THRESHOLD_SEC;
+      if (!this.heavyAutoFired) {
+        this.pendingAttack = { fromPointer: true, heavy: wasHeavy };
+      }
+      this.attackHoldSource = null;
+      this.attackHoldDuration = 0;
+      this.heavyAutoFired = false;
+    } else if (e.button === 2) {
+      if (this.rightMouseDown) {
+        const heldMs = performance.now() - this.rightDownTimeMs;
+        if (
+          this.pointerLocked ||
+          (heldMs <= RIGHT_CLICK_DODGE_MAX_MS && this.rightDragDistPx <= RIGHT_CLICK_DODGE_MAX_PX)
+        ) {
+          this.pendingDodge = true;
+        }
+      }
       this.rightMouseDown = false;
     }
   }
@@ -374,6 +486,7 @@ export class InputManager {
       const dy = e.clientY - this.lastMouseY;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
+      this.rightDragDistPx += Math.hypot(dx, dy);
 
       const mx = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, dx));
       const my = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, dy));
@@ -397,5 +510,8 @@ export class InputManager {
     this.touchVector.x = 0;
     this.touchVector.z = 0;
     this.rightMouseDown = false;
+    this.attackHoldSource = null;
+    this.attackHoldDuration = 0;
+    this.heavyAutoFired = false;
   }
 }

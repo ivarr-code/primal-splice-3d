@@ -55,6 +55,7 @@ export class RivalAISystem {
     if (rival.slowTimer > 0) rival.slowTimer = Math.max(0, rival.slowTimer - dt);
     if (rival.armorShredTimer > 0) rival.armorShredTimer = Math.max(0, rival.armorShredTimer - dt);
     if (rival.voiceCooldownTimer > 0) rival.voiceCooldownTimer = Math.max(0, rival.voiceCooldownTimer - dt);
+    rival.updateStaggerTimers(dt);
 
     // Prime Sovereign Phase II transition (< 50% HP)
     if (rival.isPrime && rival.phase === 1 && rival.hp <= rival.maxHp * 0.5) {
@@ -75,9 +76,11 @@ export class RivalAISystem {
       return;
     }
 
-    // Stunned state (only knockback decays)
-    if (rival.stunTimer > 0) {
-      rival.stunTimer = Math.max(0, rival.stunTimer - dt);
+    // Stunned or Stagger-Broken state (only knockback decays)
+    if (rival.stunTimer > 0 || rival.isStaggered) {
+      if (rival.stunTimer > 0) {
+        rival.stunTimer = Math.max(0, rival.stunTimer - dt);
+      }
       this.applyMovement(rival, 0, 0, 0, dt);
       return;
     }

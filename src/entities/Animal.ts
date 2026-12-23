@@ -69,6 +69,13 @@ export class Animal {
   stunTimer = 0;
   slowTimer = 0;
   armorShredTimer = 0;
+  armorCrackTimer = 0;
+  // Boss Stagger (Posture) bar state
+  readonly maxStagger: number;
+  stagger = 0;
+  staggerDecayDelay = 0;
+  staggeredTimer = 0;
+  staggerImmuneTimer = 0;
   lungeVisualTimer = 0;
   voiceProximityTimer = 2.5 + Math.random() * 7.5;
   voiceChaseTimer = 0;
@@ -97,6 +104,13 @@ export class Animal {
     this.assets = assets;
     this.maxHp = Math.round(data.maxHp * hpMult);
     this.hp = this.maxHp;
+    this.maxStagger = data.isBoss
+      ? data.id === 'boss_frost_mammoth'
+        ? 165
+        : data.id === 'boss_emperor_scorpion'
+          ? 150
+          : 120
+      : 0;
     this.effectiveAttack = Math.round(data.attack * atkMult);
     this.effectiveSpeed = data.speed * spdMult;
     this.homePos = { x: spawnX, z: spawnZ };
@@ -119,11 +133,76 @@ export class Animal {
     return this.rig.hpBarHeight;
   }
 
+  get isStaggered(): boolean {
+    return this.staggeredTimer > 0;
+  }
+
+  get isArmoredActive(): boolean {
+    return Boolean(this.data.armored) && this.armorCrackTimer <= 0;
+  }
+
+  /** Applies Armor Crack (6.0s): disables heavy armor mitigation & adds +15% vulnerability! */
+  applyArmorCrack(duration = 6.0): boolean {
+    if (!this.alive || !this.data.armored) return false;
+    const freshlyCracked = this.armorCrackTimer <= 0;
+    this.armorCrackTimer = Math.max(this.armorCrackTimer, duration);
+    return freshlyCracked;
+  }
+
+  /** Accumulates Boss Stagger/Posture; returns true on the exact frame Stagger hits 100%! */
+  addStagger(amount: number): boolean {
+    if (!this.alive || this.maxStagger <= 0 || amount <= 0) return false;
+    if (this.staggeredTimer > 0 || this.staggerImmuneTimer > 0) return false;
+
+    this.stagger = Math.min(this.maxStagger, this.stagger + amount);
+    this.staggerDecayDelay = 4.5;
+    if (this.stagger >= this.maxStagger) {
+      this.staggeredTimer = 3.2;
+      this.aiState = 'chase';
+      this.telegraphTimer = 0;
+      this.aoeTelegraphTimer = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /** Advances Stagger timers (3.2s stagger-break, 3.0s recovery immunity, 8%/s decay after 4.5s). */
+  updateCombatTimers(dt: number): void {
+    if (this.armorCrackTimer > 0) {
+      this.armorCrackTimer = Math.max(0, this.armorCrackTimer - dt);
+    }
+    if (this.maxStagger <= 0) return;
+
+    if (this.staggeredTimer > 0) {
+      this.staggeredTimer = Math.max(0, this.staggeredTimer - dt);
+      if (this.staggeredTimer <= 0) {
+        this.stagger = 0;
+        this.staggerImmuneTimer = 3.0;
+      }
+      return;
+    }
+    if (this.staggerImmuneTimer > 0) {
+      this.staggerImmuneTimer = Math.max(0, this.staggerImmuneTimer - dt);
+      return;
+    }
+    if (this.stagger > 0) {
+      if (this.staggerDecayDelay > 0) {
+        this.staggerDecayDelay = Math.max(0, this.staggerDecayDelay - dt);
+      } else {
+        this.stagger = Math.max(0, this.stagger - this.maxStagger * 0.08 * dt);
+      }
+    }
+  }
+
   /** Applies damage, triggers white hit flash & knockback, returns true if killed. */
   takeDamage(amount: number, dirX: number, dirZ: number, knockbackForce: number): boolean {
     if (!this.alive) return false;
 
-    const effectiveAmount = this.armorShredTimer > 0 ? Math.round(amount * 1.3) : amount;
+    let mult = 1.0;
+    if (this.armorShredTimer > 0) mult *= 1.3;
+    if (this.armorCrackTimer > 0) mult *= 1.15;
+    if (this.staggeredTimer > 0) mult *= 1.5;
+    const effectiveAmount = Math.max(1, Math.round(amount * mult));
     this.hp = Math.max(0, this.hp - effectiveAmount);
     this.hitFlashTimer = 0.14;
 
@@ -286,7 +365,7 @@ export class Animal {
     let desiredMat = this.rig.baseMaterial;
     if (this.hitFlashTimer > 0) {
       desiredMat = this.assets.getHitFlashMaterial();
-    } else if (this.stunTimer > 0) {
+    } else if (this.stunTimer > 0 || this.staggeredTimer > 0) {
       desiredMat = this.assets.getStunStateMaterial();
     } else if (this.aiState === 'aoe_telegraph') {
       desiredMat = this.assets.getBossAoeMaterial(this.data.bossThemeColor ?? 0xf97316);
@@ -325,7 +404,12 @@ export class Animal {
       let bodyPitch = 0;
       let bodyOffsetZ = lungeProgress * 0.42;
 
-      if (this.aiState === 'aoe_telegraph') {
+      if (this.staggeredTimer > 0) {
+        // Slumped/kneeling staggered boss posture with dizzy wobble!
+        bodyBobY = -0.26;
+        bodyPitch = 0.28 + Math.sin(this.animPhase * 3.8) * 0.08;
+        bodyOffsetZ = -0.14;
+      } else if (this.aiState === 'aoe_telegraph') {
         bodyPitch = -0.28;
         bodyBobY = 0.22;
         bodyOffsetZ = -0.2;
