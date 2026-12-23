@@ -44,8 +44,10 @@ export class CameraRig {
   private currentScaleFactor = 1.0;
 
   private readonly desiredPosition = new THREE.Vector3();
+  private readonly smoothedTargetPos = new THREE.Vector3();
   private readonly currentLookTarget = new THREE.Vector3();
   private readonly desiredLookTarget = new THREE.Vector3();
+  private currentCamGroundLiftY = 0;
   private initialized = false;
   private orbitAngle = 0.5;
 
@@ -181,22 +183,35 @@ export class CameraRig {
     this.update(1, targetPosition);
   }
 
-  update(dt: number, targetPosition: THREE.Vector3): void {
+  update(rawDt: number, targetPosition: THREE.Vector3): void {
+    // Clamp dt safely to prevent jump/teleport after transient Android GC or frame hiccups
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+
     const smoothZoom = 1 - Math.exp(-9 * dt);
     this.currentZoom += (this.targetZoom - this.currentZoom) * smoothZoom;
     this.currentScaleFactor += (this.targetScaleFactor - this.currentScaleFactor) * smoothZoom;
 
-    const rotAlpha = 1 - Math.exp(-26 * dt);
+    // Frame-rate independent exponential damping (silky across 60Hz, 90Hz, and 120Hz Android screens)
+    const rotAlpha = 1 - Math.exp(-22 * dt);
     this.currentYaw += (this.targetYaw - this.currentYaw) * rotAlpha;
     this.currentPitch += (this.targetPitch - this.currentPitch) * rotAlpha;
 
     const effectiveDistance = this.baseDistance * this.currentZoom * this.currentScaleFactor;
     const lookHeight = 1.6 * this.currentScaleFactor;
 
-    this.desiredLookTarget.set(
-      targetPosition.x,
-      targetPosition.y + lookHeight,
-      targetPosition.z,
+    if (!this.initialized) {
+      this.smoothedTargetPos.copy(targetPosition);
+      this.currentCamGroundLiftY = 0;
+    } else {
+      // Smooth the player anchor independently of camera orbit so rotating while running has zero micro-jitter
+      const followAlpha = 1 - Math.exp(-this.followSmoothness * dt);
+      this.smoothedTargetPos.lerp(targetPosition, followAlpha);
+    }
+
+    this.currentLookTarget.set(
+      this.smoothedTargetPos.x,
+      this.smoothedTargetPos.y + lookHeight,
+      this.smoothedTargetPos.z,
     );
 
     const cosPitch = Math.cos(this.currentPitch);
@@ -204,37 +219,25 @@ export class CameraRig {
     const horizDist = effectiveDistance * cosPitch;
     const vertDist = effectiveDistance * sinPitch;
 
-    // Place camera directly behind the horizontal look vector (sin(yaw), cos(yaw))
-    const camX = targetPosition.x - Math.sin(this.currentYaw) * horizDist;
-    const camZ = targetPosition.z - Math.cos(this.currentYaw) * horizDist;
-    const rawCamY = this.desiredLookTarget.y + vertDist;
+    // Place camera directly on the exact damped spherical orbit around the smoothed anchor
+    const camX = this.smoothedTargetPos.x - Math.sin(this.currentYaw) * horizDist;
+    const camZ = this.smoothedTargetPos.z - Math.cos(this.currentYaw) * horizDist;
+    const rawCamY = this.currentLookTarget.y + vertDist;
 
-    // Terrain anti-clipping at desired position
+    // Terrain anti-clipping with smooth lift damping so hills never cause vertical popping
     const desiredGroundY = Math.max(getHeight(camX, camZ), WATER_LEVEL);
-    const safeCamY = Math.max(rawCamY, desiredGroundY + 1.2);
-    this.desiredPosition.set(camX, safeCamY, camZ);
-
+    const neededLift = Math.max(0, desiredGroundY + 1.2 - rawCamY);
     if (!this.initialized) {
-      this.camera.position.copy(this.desiredPosition);
-      this.currentLookTarget.copy(this.desiredLookTarget);
-      this.camera.lookAt(this.currentLookTarget);
+      this.currentCamGroundLiftY = neededLift;
       this.initialized = true;
-      return;
+    } else {
+      const liftRate = neededLift > this.currentCamGroundLiftY ? 28 : 14;
+      this.currentCamGroundLiftY +=
+        (neededLift - this.currentCamGroundLiftY) * (1 - Math.exp(-liftRate * dt));
     }
 
-    const followAlpha = 1 - Math.exp(-this.followSmoothness * dt);
-    this.camera.position.lerp(this.desiredPosition, followAlpha);
-
-    // Enforce terrain anti-clipping on the interpolated camera position too
-    const actualGroundY = Math.max(
-      getHeight(this.camera.position.x, this.camera.position.z),
-      WATER_LEVEL,
-    );
-    if (this.camera.position.y < actualGroundY + 1.2) {
-      this.camera.position.y = actualGroundY + 1.2;
-    }
-
-    this.currentLookTarget.lerp(this.desiredLookTarget, followAlpha);
+    const safeCamY = Math.max(rawCamY + this.currentCamGroundLiftY, desiredGroundY + 1.2);
+    this.camera.position.set(camX, safeCamY, camZ);
     this.camera.lookAt(this.currentLookTarget);
 
     // Apply subtle trauma-based camera shake after lookAt so camera never drifts

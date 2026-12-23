@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { AssetFactory } from './AssetFactory';
-import { EventBus, type GameSettings } from './EventBus';
+import { EventBus, type GameSettings, type GraphicsMode } from './EventBus';
 import { InputManager, type CameraLookDelta, type MoveVector } from './InputManager';
+import { TextureFactory } from './TextureFactory';
 import { CollisionRegistry } from '../world/CollisionRegistry';
 import { WorldGenerator } from '../world/WorldGenerator';
 import { EntityManager } from '../entities/EntityManager';
@@ -78,6 +79,8 @@ export class GameEngine {
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
+  private readonly envRenderTarget: THREE.WebGLRenderTarget;
+  private readonly isAndroidDevice: boolean;
   private readonly sunOffset = new THREE.Vector3(38, 60, 30);
   private readonly shadowWorldUp = new THREE.Vector3(0, 1, 0);
   private readonly shadowFwd = new THREE.Vector3();
@@ -123,7 +126,9 @@ export class GameEngine {
     this.scene.background = new THREE.Color(skyColor);
     this.scene.fog = new THREE.FogExp2(skyColor, 0.0028);
 
-    // Optimized renderer with DPR capped at 1.75
+    this.isAndroidDevice = /Android/i.test(navigator.userAgent);
+
+    // Optimized PBR renderer with ACES Filmic tone mapping & sRGB output
     this.renderer = new THREE.WebGLRenderer({
       canvas: targets.canvas,
       antialias: true,
@@ -132,9 +137,15 @@ export class GameEngine {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Lightweight Procedural Sky Environment Map via PMREMGenerator for organic PBR specular reflections
+    this.envRenderTarget = this.buildProceduralSkyEnvironment();
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.45;
 
     // Hemisphere + shadow-casting DirectionalLight (driven dynamically by DayNightSystem)
     this.hemiLight = new THREE.HemisphereLight(0xbce6ff, 0x4b5a3c, 0.66);
@@ -457,24 +468,100 @@ export class GameEngine {
     this.entities.dispose();
     this.world.dispose();
     this.assets.dispose();
+    this.envRenderTarget.dispose();
+    TextureFactory.getInstance().dispose();
     this.events.clear();
     this.renderer.dispose();
   }
 
+  /**
+   * Builds a lightweight procedural gradient sky+ground+sun dome and bakes it into a PMREM
+   * environment cubemap once at startup (zero external HDR downloads, instant load on mobile).
+   */
+  private buildProceduralSkyEnvironment(): THREE.WebGLRenderTarget {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+
+    const envScene = new THREE.Scene();
+    const domeGeo = new THREE.SphereGeometry(12, 20, 14);
+    const posAttr = domeGeo.getAttribute('position') as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+
+    const zenithCol = new THREE.Color(0x4ba6e3);
+    const horizonCol = new THREE.Color(0xdcf1ff);
+    const groundCol = new THREE.Color(0x4b5f3d);
+    const sunCol = new THREE.Color(0xfff4d0);
+    const sunDir = new THREE.Vector3(0.45, 0.72, 0.52).normalize();
+    const v = new THREE.Vector3();
+    const outCol = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i).normalize();
+      if (v.y >= 0) {
+        const t = Math.pow(v.y, 0.6);
+        outCol.copy(horizonCol).lerp(zenithCol, t);
+      } else {
+        const t = Math.pow(-v.y, 0.55);
+        outCol.copy(horizonCol).lerp(groundCol, t);
+      }
+      const sunDot = Math.max(0, v.dot(sunDir));
+      if (sunDot > 0.84) {
+        const glow = Math.pow((sunDot - 0.84) / 0.16, 2);
+        outCol.lerp(sunCol, Math.min(1, glow * 1.4));
+      }
+      colors[i * 3] = outCol.r;
+      colors[i * 3 + 1] = outCol.g;
+      colors[i * 3 + 2] = outCol.b;
+    }
+
+    domeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const domeMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.BackSide,
+    });
+    const domeMesh = new THREE.Mesh(domeGeo, domeMat);
+    envScene.add(domeMesh);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    domeGeo.dispose();
+    domeMat.dispose();
+    pmrem.dispose();
+    return rt;
+  }
+
+  private getTargetDpr(mode: GraphicsMode): number {
+    const rawDpr = window.devicePixelRatio || 1;
+    if (mode === 'high') {
+      return Math.min(rawDpr, 1.75);
+    }
+    if (mode === 'normal') {
+      const cap = this.isAndroidDevice ? 1.35 : 1.5;
+      return Math.min(rawDpr, cap);
+    }
+    return 1.0;
+  }
+
   private applySettings(settings: GameSettings): void {
-    const isLow = settings.graphicsMode === 'low';
+    const mode = settings.graphicsMode;
+    const isLow = mode === 'low';
     this.input.setCameraSensitivity(settings.cameraSensitivity);
     this.cameraRig.setShakeEnabled(settings.cameraShake);
     this.vfx.setLowGraphics(isLow);
     this.mutationCutscene.setMode(settings.cutsceneMode);
     this.audio.setVolumes(settings.bgmVolume, settings.sfxVolume, settings.voiceVolume);
 
-    const maxDpr = isLow ? 1.0 : 1.75;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    // Update procedural PBR texture bump maps & anisotropy live with zero reload
+    TextureFactory.getInstance().setGraphicsMode(mode);
+
+    // Modulate procedural PMREM environment intensity per graphics tier
+    const envScale = mode === 'high' ? 1.0 : mode === 'normal' ? 0.68 : 0.35;
+    this.dayNight.setEnvironmentScale(envScale);
+
+    this.renderer.setPixelRatio(this.getTargetDpr(mode));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-    // Realistic PCFSoftShadowMap in both modes: 2048x2048 (Normal) vs 1024x1024 (Hemat HP)
-    const targetShadowRes = isLow ? 1024 : 2048;
+    // 3-tier PCFSoftShadowMap: 2048 (Tinggi) / 1024 (Normal) / 512 (Hemat)
+    const targetShadowRes = mode === 'high' ? 2048 : mode === 'normal' ? 1024 : 512;
     this.sunLight.castShadow = true;
     this.renderer.shadowMap.enabled = true;
     if (this.shadowMapResolution !== targetShadowRes) {
@@ -1090,8 +1177,7 @@ export class GameEngine {
   private handleResize(): void {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    const maxDpr = this.currentSettings.graphicsMode === 'low' ? 1.0 : 1.75;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.renderer.setPixelRatio(this.getTargetDpr(this.currentSettings.graphicsMode));
     this.renderer.setSize(width, height, false);
     this.cameraRig.resize(width, height);
   }

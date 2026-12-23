@@ -83,7 +83,7 @@ export class TouchControls {
   private rotateOverlayActive = false;
   private orientationPauseHandler: ((paused: boolean) => void) | null = null;
 
-  // Separate touch/pointer trackers so joystick and right-side camera drag never clash
+  // Separate pointer/touch trackers so joystick and right-side camera drag never clash
   private joystickTouchId: number | null = null;
   private joystickPointerId: number | null = null;
   private cameraTouchId: number | null = null;
@@ -91,10 +91,15 @@ export class TouchControls {
   private lastCamX = 0;
   private lastCamY = 0;
 
+  // Cached viewport & joystick geometry (updated ONLY on resize/orientation/visibility — never in touchmove!)
+  private cachedViewportW = window.innerWidth;
+  private cachedViewportH = window.innerHeight;
   private centerX = 0;
   private centerY = 0;
+  private hasCachedStickCenter = false;
   private readonly maxRadius = 38;
   private readonly deadzone = 0.1;
+  private readonly supportsCoalescedPointer: boolean;
 
   private readonly onJoyTouchStartBound: (e: TouchEvent) => void;
   private readonly onJoyTouchMoveBound: (e: TouchEvent) => void;
@@ -109,6 +114,7 @@ export class TouchControls {
   private readonly onCamPointerDownBound: (e: PointerEvent) => void;
   private readonly onCamPointerMoveBound: (e: PointerEvent) => void;
   private readonly onCamPointerUpBound: (e: PointerEvent) => void;
+  private readonly onCamPreventTouchBound: (e: TouchEvent) => void;
 
   private readonly onAttackDownBound: (e: PointerEvent) => void;
   private readonly onAbsorbDownBound: (e: PointerEvent) => void;
@@ -208,6 +214,10 @@ export class TouchControls {
     this.rotateOverlayEl.appendChild(rotateCard);
     document.body.appendChild(this.rotateOverlayEl);
 
+    this.supportsCoalescedPointer =
+      typeof PointerEvent !== 'undefined' &&
+      typeof PointerEvent.prototype.getCoalescedEvents === 'function';
+
     // Bind handlers
     this.onJoyTouchStartBound = this.handleJoyTouchStart.bind(this);
     this.onJoyTouchMoveBound = this.handleJoyTouchMove.bind(this);
@@ -222,40 +232,57 @@ export class TouchControls {
     this.onCamPointerDownBound = this.handleCamPointerDown.bind(this);
     this.onCamPointerMoveBound = this.handleCamPointerMove.bind(this);
     this.onCamPointerUpBound = this.handleCamPointerUp.bind(this);
+    this.onCamPreventTouchBound = (e: TouchEvent) => {
+      e.preventDefault();
+    };
 
     this.onAttackDownBound = this.handleAttackDown.bind(this);
     this.onAbsorbDownBound = this.handleAbsorbDown.bind(this);
     this.onFirstTouchBound = this.show.bind(this);
-    this.onOrientationEvalBound = this.evaluateOrientationOverlay.bind(this);
+    this.onOrientationEvalBound = () => {
+      this.refreshCachedLayoutMetrics();
+      this.evaluateOrientationOverlay();
+    };
     this.onKeepPortraitClickBound = () => {
       this.allowPortraitFallback = true;
       this.evaluateOrientationOverlay();
     };
     this.keepPortraitBtnEl.addEventListener('click', this.onKeepPortraitClickBound);
-    window.addEventListener('resize', this.onOrientationEvalBound);
-    window.addEventListener('orientationchange', this.onOrientationEvalBound);
+    window.addEventListener('resize', this.onOrientationEvalBound, { passive: true });
+    window.addEventListener('orientationchange', this.onOrientationEvalBound, { passive: true });
 
-    // Native Touch Events for strict touch.identifier multi-touch isolation
+    // Native Touch Events for strict touch.identifier multi-touch isolation on joystick
     this.zoneEl.addEventListener('touchstart', this.onJoyTouchStartBound, { passive: false });
     this.zoneEl.addEventListener('touchmove', this.onJoyTouchMoveBound, { passive: false });
     this.zoneEl.addEventListener('touchend', this.onJoyTouchEndBound, { passive: false });
     this.zoneEl.addEventListener('touchcancel', this.onJoyTouchEndBound, { passive: false });
 
-    // Pointer Events fallback for stylus / desktop mobile emulation
+    // Pointer Events fallback for stylus / desktop mobile emulation on joystick
     this.zoneEl.addEventListener('pointerdown', this.onJoyPointerDownBound);
     this.zoneEl.addEventListener('pointermove', this.onJoyPointerMoveBound);
     this.zoneEl.addEventListener('pointerup', this.onJoyPointerUpBound);
     this.zoneEl.addEventListener('pointercancel', this.onJoyPointerUpBound);
 
-    this.cameraPadEl.addEventListener('touchstart', this.onCamTouchStartBound, { passive: false });
-    this.cameraPadEl.addEventListener('touchmove', this.onCamTouchMoveBound, { passive: false });
-    this.cameraPadEl.addEventListener('touchend', this.onCamTouchEndBound, { passive: false });
-    this.cameraPadEl.addEventListener('touchcancel', this.onCamTouchEndBound, { passive: false });
+    if (this.supportsCoalescedPointer) {
+      // Android Chrome / modern browsers: PointerEvents with getCoalescedEvents() capture full 90/120Hz touch samples
+      this.cameraPadEl.addEventListener('pointerdown', this.onCamPointerDownBound);
+      this.cameraPadEl.addEventListener('pointermove', this.onCamPointerMoveBound);
+      this.cameraPadEl.addEventListener('pointerup', this.onCamPointerUpBound);
+      this.cameraPadEl.addEventListener('pointercancel', this.onCamPointerUpBound);
+      // Prevent browser scroll/pinch ONLY on cameraPadEl without double-handling deltas
+      this.cameraPadEl.addEventListener('touchmove', this.onCamPreventTouchBound, { passive: false });
+    } else {
+      // Fallback for older iOS Safari without coalesced PointerEvents
+      this.cameraPadEl.addEventListener('touchstart', this.onCamTouchStartBound, { passive: false });
+      this.cameraPadEl.addEventListener('touchmove', this.onCamTouchMoveBound, { passive: false });
+      this.cameraPadEl.addEventListener('touchend', this.onCamTouchEndBound, { passive: false });
+      this.cameraPadEl.addEventListener('touchcancel', this.onCamTouchEndBound, { passive: false });
 
-    this.cameraPadEl.addEventListener('pointerdown', this.onCamPointerDownBound);
-    this.cameraPadEl.addEventListener('pointermove', this.onCamPointerMoveBound);
-    this.cameraPadEl.addEventListener('pointerup', this.onCamPointerUpBound);
-    this.cameraPadEl.addEventListener('pointercancel', this.onCamPointerUpBound);
+      this.cameraPadEl.addEventListener('pointerdown', this.onCamPointerDownBound);
+      this.cameraPadEl.addEventListener('pointermove', this.onCamPointerMoveBound);
+      this.cameraPadEl.addEventListener('pointerup', this.onCamPointerUpBound);
+      this.cameraPadEl.addEventListener('pointercancel', this.onCamPointerUpBound);
+    }
 
     this.attackBtnEl.addEventListener('pointerdown', this.onAttackDownBound);
     this.absorbBtnEl.addEventListener('pointerdown', this.onAbsorbDownBound);
@@ -375,6 +402,7 @@ export class TouchControls {
 
     this.cameraPadEl.removeEventListener('touchstart', this.onCamTouchStartBound);
     this.cameraPadEl.removeEventListener('touchmove', this.onCamTouchMoveBound);
+    this.cameraPadEl.removeEventListener('touchmove', this.onCamPreventTouchBound);
     this.cameraPadEl.removeEventListener('touchend', this.onCamTouchEndBound);
     this.cameraPadEl.removeEventListener('touchcancel', this.onCamTouchEndBound);
 
@@ -405,6 +433,24 @@ export class TouchControls {
     this.cameraPadEl.classList.toggle('is-visible', visible);
     this.zoneEl.classList.toggle('is-visible', visible);
     this.actionsEl.classList.toggle('is-visible', visible);
+    if (visible) {
+      this.refreshCachedLayoutMetrics();
+    }
+  }
+
+  /** Caches viewport size & joystick center ONLY on resize/orientation/visibility — never inside touchmove. */
+  private refreshCachedLayoutMetrics(): void {
+    this.cachedViewportW = window.innerWidth;
+    this.cachedViewportH = window.innerHeight;
+    if (this.cachedViewportW <= 0 || this.cachedViewportH <= 0) return;
+    if (this.isTouchEnabled && this.gameplayVisible) {
+      const rect = this.baseEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.centerX = rect.left + rect.width * 0.5;
+        this.centerY = rect.top + rect.height * 0.5;
+        this.hasCachedStickCenter = true;
+      }
+    }
   }
 
   private detectTouchDevice(): boolean {
@@ -516,14 +562,20 @@ export class TouchControls {
     this.resetCameraDrag();
   }
 
-  // --- Right-Side Camera Drag Pointer Fallback ---
+  // --- Right-Side Camera Drag Pointer (uses getCoalescedEvents() on Android for silky 90/120Hz sampling) ---
   private handleCamPointerDown(e: PointerEvent): void {
-    if (e.pointerType === 'touch' || this.cameraTouchId !== null || this.cameraPointerId !== null) {
+    if (!this.supportsCoalescedPointer && e.pointerType === 'touch') return;
+    if (this.cameraTouchId !== null || this.cameraPointerId !== null) {
       return;
     }
+    if (e.pointerId === this.joystickPointerId) return;
     e.preventDefault();
     this.cameraPointerId = e.pointerId;
-    this.cameraPadEl.setPointerCapture(e.pointerId);
+    try {
+      this.cameraPadEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events where capture is unsupported
+    }
     this.lastCamX = e.clientX;
     this.lastCamY = e.clientY;
   }
@@ -531,6 +583,21 @@ export class TouchControls {
   private handleCamPointerMove(e: PointerEvent): void {
     if (e.pointerId !== this.cameraPointerId) return;
     e.preventDefault();
+
+    const coalesced =
+      typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    if (coalesced && coalesced.length > 0) {
+      for (let i = 0; i < coalesced.length; i++) {
+        const sample = coalesced[i];
+        const dx = sample.clientX - this.lastCamX;
+        const dy = sample.clientY - this.lastCamY;
+        this.lastCamX = sample.clientX;
+        this.lastCamY = sample.clientY;
+        this.input.addTouchLookDelta(dx, dy);
+      }
+      return;
+    }
+
     const dx = e.clientX - this.lastCamX;
     const dy = e.clientY - this.lastCamY;
     this.lastCamX = e.clientX;
@@ -541,8 +608,12 @@ export class TouchControls {
   private handleCamPointerUp(e: PointerEvent): void {
     if (e.pointerId !== this.cameraPointerId) return;
     e.preventDefault();
-    if (this.cameraPadEl.hasPointerCapture(e.pointerId)) {
-      this.cameraPadEl.releasePointerCapture(e.pointerId);
+    try {
+      if (this.cameraPadEl.hasPointerCapture(e.pointerId)) {
+        this.cameraPadEl.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
     }
     this.resetCameraDrag();
   }
@@ -556,9 +627,9 @@ export class TouchControls {
 
   private beginStick(clientX: number, clientY: number): void {
     this.zoneEl.classList.add('is-active');
-    const rect = this.baseEl.getBoundingClientRect();
-    this.centerX = rect.left + rect.width * 0.5;
-    this.centerY = rect.top + rect.height * 0.5;
+    if (!this.hasCachedStickCenter) {
+      this.refreshCachedLayoutMetrics();
+    }
     this.updateStick(clientX, clientY);
   }
 

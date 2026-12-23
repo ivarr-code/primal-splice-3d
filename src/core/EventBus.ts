@@ -9,7 +9,7 @@ export interface WorldPoint {
 
 export type DayPhase = 'dawn' | 'day' | 'dusk' | 'night';
 
-export type GraphicsMode = 'normal' | 'low';
+export type GraphicsMode = 'high' | 'normal' | 'low';
 
 export type CutsceneMode = 'full' | 'fast';
 

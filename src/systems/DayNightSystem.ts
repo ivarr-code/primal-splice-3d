@@ -134,6 +134,7 @@ export class DayNightSystem {
   private timeOfDay = DEFAULT_START_TIME_OF_DAY;
   private currentPhase: DayPhase = 'day';
   private nightIntensity = 0;
+  private envIntensityScale = 1.0;
   private primeShowdownActive = false;
   private primeBlend = 0;
   private worldTier = 1;
@@ -225,6 +226,12 @@ export class DayNightSystem {
     this.applyLighting();
   }
 
+  /** Scales procedural PMREM environment reflection intensity for High / Normal / Low presets. */
+  setEnvironmentScale(scale: number): void {
+    this.envIntensityScale = Math.max(0.15, Math.min(1.2, scale));
+    this.applyLighting();
+  }
+
   update(dt: number, playerPos: THREE.Vector3): void {
     this.timeOfDay = (this.timeOfDay + dt / FULL_DAY_SECONDS) % 1;
     const targetBlend = this.primeShowdownActive ? 1 : 0;
@@ -311,6 +318,10 @@ export class DayNightSystem {
     this.hemiLight.color.copy(this.tmpHemiSky);
     this.hemiLight.groundColor.copy(this.tmpHemiGround);
     this.hemiLight.intensity = hemiInt;
+
+    // Modulate procedural PMREM environment reflections naturally across day (~0.45) and night (~0.16)
+    const baseEnv = 0.45 - starAlpha * 0.29 - this.primeBlend * 0.08;
+    this.scene.environmentIntensity = Math.max(0.08, baseEnv * this.envIntensityScale);
 
     // Star dome visibility & gentle opacity
     this.starPoints.visible = starAlpha > 0.03;

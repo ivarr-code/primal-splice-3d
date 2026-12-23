@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { AnimalData } from '../data/animals';
 import type { AnimalRigParts, AssetFactory } from '../core/AssetFactory';
+import { TextureFactory } from '../core/TextureFactory';
 import { getHeight } from '../world/TerrainHeight';
 
 export type AnimalAIState =
@@ -359,6 +360,7 @@ export class Animal {
   }
 
   dispose(): void {
+    TextureFactory.getInstance().unregisterMaterial(this.rig.material);
     this.rig.material.dispose();
     this.hpFillMat.dispose();
     if (this.rig.nightEyes) {

@@ -120,6 +120,7 @@ export class LeaderboardPanel {
   private readonly sensSliderEl: HTMLInputElement;
   private readonly sensValueEl: HTMLElement;
   private readonly shakeToggleBtnEl: HTMLButtonElement;
+  private readonly gfxHighBtnEl: HTMLButtonElement;
   private readonly gfxNormalBtnEl: HTMLButtonElement;
   private readonly gfxLowBtnEl: HTMLButtonElement;
   private readonly cutsceneFullBtnEl: HTMLButtonElement;
@@ -373,14 +374,24 @@ export class LeaderboardPanel {
     });
     shakeGroup.append(shakeLabelWrap, this.shakeToggleBtnEl);
 
-    // Setting 3: Graphics Mode (Normal vs Hemat HP)
+    // Setting 3: 3-Preset Graphics Mode (Tinggi / Normal / Hemat)
     const gfxGroup = document.createElement('div');
     gfxGroup.className = 'setting-item';
     const gfxLabelWrap = document.createElement('div');
     gfxLabelWrap.innerHTML =
-      '<div class="setting-label">Mode Grafis</div><div class="setting-hint">Hemat (HP) menurunkan resolusi, bayangan & partikel malam</div>';
+      '<div class="setting-label">Mode Grafis</div><div class="setting-hint">Tinggi (PC/Flagship) • Normal (Android 60 FPS) • Hemat (HP ringan)</div>';
     const gfxSeg = document.createElement('div');
     gfxSeg.className = 'setting-segment';
+
+    this.gfxHighBtnEl = document.createElement('button');
+    this.gfxHighBtnEl.type = 'button';
+    this.gfxHighBtnEl.className = 'segment-btn';
+    this.gfxHighBtnEl.textContent = 'Tinggi';
+    this.gfxHighBtnEl.addEventListener('click', () => {
+      this.currentSettings = { ...this.currentSettings, graphicsMode: 'high' };
+      this.syncSettingsControls();
+      this.callbacks.onSettingsChange(this.currentSettings);
+    });
 
     this.gfxNormalBtnEl = document.createElement('button');
     this.gfxNormalBtnEl.type = 'button';
@@ -395,14 +406,14 @@ export class LeaderboardPanel {
     this.gfxLowBtnEl = document.createElement('button');
     this.gfxLowBtnEl.type = 'button';
     this.gfxLowBtnEl.className = 'segment-btn';
-    this.gfxLowBtnEl.textContent = 'Hemat (HP)';
+    this.gfxLowBtnEl.textContent = 'Hemat';
     this.gfxLowBtnEl.addEventListener('click', () => {
       this.currentSettings = { ...this.currentSettings, graphicsMode: 'low' };
       this.syncSettingsControls();
       this.callbacks.onSettingsChange(this.currentSettings);
     });
 
-    gfxSeg.append(this.gfxNormalBtnEl, this.gfxLowBtnEl);
+    gfxSeg.append(this.gfxHighBtnEl, this.gfxNormalBtnEl, this.gfxLowBtnEl);
     gfxGroup.append(gfxLabelWrap, gfxSeg);
 
     // Setting 4: Mutation Cutscene Mode (Penuh vs Cepat)
@@ -647,9 +658,10 @@ export class LeaderboardPanel {
     this.shakeToggleBtnEl.classList.toggle('is-on', shakeOn);
     this.shakeToggleBtnEl.textContent = shakeOn ? 'Aktif' : 'Mati';
 
-    const isLow = this.currentSettings.graphicsMode === 'low';
-    this.gfxNormalBtnEl.classList.toggle('is-active', !isLow);
-    this.gfxLowBtnEl.classList.toggle('is-active', isLow);
+    const mode = this.currentSettings.graphicsMode;
+    this.gfxHighBtnEl.classList.toggle('is-active', mode === 'high');
+    this.gfxNormalBtnEl.classList.toggle('is-active', mode === 'normal');
+    this.gfxLowBtnEl.classList.toggle('is-active', mode === 'low');
 
     const isFast = this.currentSettings.cutsceneMode === 'fast';
     this.cutsceneFullBtnEl.classList.toggle('is-active', !isFast);

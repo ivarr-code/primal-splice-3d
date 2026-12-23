@@ -11,6 +11,7 @@ import {
   WATER_LEVEL,
 } from '../data/biomes';
 import type { AssetFactory } from '../core/AssetFactory';
+import { TextureFactory } from '../core/TextureFactory';
 import type { CollisionRegistry } from './CollisionRegistry';
 import {
   fbm2D,
@@ -40,6 +41,7 @@ interface WaterState {
   baseY: Float32Array;
   baseX: Float32Array;
   baseZ: Float32Array;
+  normalTex: THREE.CanvasTexture;
 }
 
 export interface RuinClusterDef {
@@ -116,7 +118,17 @@ export class WorldGenerator {
   }
 
   update(dt: number, elapsed: number): void {
-    // Throttle gentle water wave updates to ~28 Hz for smooth ripples with low CPU cost
+    // Smooth continuous UV scrolling on water normal maps every frame for shimmering river flow & ocean glints
+    if (this.freshWaterState) {
+      this.freshWaterState.normalTex.offset.x = (elapsed * 0.055) % 1;
+      this.freshWaterState.normalTex.offset.y = (elapsed * 0.072) % 1;
+    }
+    if (this.oceanState) {
+      this.oceanState.normalTex.offset.x = (elapsed * 0.018) % 1;
+      this.oceanState.normalTex.offset.y = (-elapsed * 0.014) % 1;
+    }
+
+    // Throttle vertex wave undulation to ~28 Hz for silky motion with minimal CPU overhead
     this.waterTick += dt;
     if (this.waterTick < 1 / 28) return;
     this.waterTick = 0;
@@ -145,8 +157,8 @@ export class WorldGenerator {
         const z = baseZ[i];
         // Subtle shimmering ripples flowing gently downstream (+X/+Z)
         const ripple =
-          Math.sin((x + z) * 0.28 - elapsed * 2.4) * 0.026 +
-          Math.cos((x - z) * 0.34 + elapsed * 1.7) * 0.018;
+          Math.sin((x + z) * 0.28 - elapsed * 2.4) * 0.024 +
+          Math.cos((x - z) * 0.34 + elapsed * 1.7) * 0.016;
         posAttr.setY(i, baseY[i] + ripple);
       }
       posAttr.needsUpdate = true;
@@ -154,10 +166,14 @@ export class WorldGenerator {
   }
 
   dispose(): void {
+    const texFactory = TextureFactory.getInstance();
     for (const g of this.disposableGeometries) {
       g.dispose();
     }
     for (const m of this.disposableMaterials) {
+      if (m instanceof THREE.MeshStandardMaterial) {
+        texFactory.unregisterMaterial(m);
+      }
       m.dispose();
     }
     this.disposableGeometries.length = 0;
@@ -198,34 +214,32 @@ export class WorldGenerator {
 
     const positions: number[] = [];
     const colors: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
 
     const colorA = new THREE.Color();
     const colorB = new THREE.Color();
     const colorC = new THREE.Color();
-    const faceColor = new THREE.Color();
+    const vertColor = new THREE.Color();
     const sandColor = new THREE.Color(SHORE_SAND_COLOR);
     const riverSandColor = new THREE.Color(RIVERBED_SAND_COLOR);
     const riverPebbleColor = new THREE.Color(RIVERBED_PEBBLE_COLOR);
     const seabedColor = new THREE.Color(SEABED_COLOR);
 
-    const pushTriangle = (i0: number, i1: number, i2: number): void => {
-      if (!inside[i0] && !inside[i1] && !inside[i2]) return;
+    const uvScale = 0.078;
 
-      const x0 = gridX[i0], y0 = gridY[i0], z0 = gridZ[i0];
-      const x1 = gridX[i1], y1 = gridY[i1], z1 = gridZ[i1];
-      const x2 = gridX[i2], y2 = gridY[i2], z2 = gridZ[i2];
+    // Indexed smooth-shaded vertex terrain so hills, banks & craters curve organically with zero hard facet lines!
+    for (let i = 0; i < stride * stride; i++) {
+      const cx = gridX[i];
+      const cy = gridY[i];
+      const cz = gridZ[i];
+      positions.push(cx, cy, cz);
+      uvs.push(cx * uvScale, cz * uvScale);
 
-      positions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-
-      const cx = (x0 + x1 + x2) / 3;
-      const cy = (y0 + y1 + y2) / 3;
-      const cz = (z0 + z1 + z2) / 3;
       const r = Math.hypot(cx, cz);
-
       const nVal = fbm2D(cx * 0.045, cz * 0.045, 2) * 0.5 + 0.5;
       const slope = getTerrainSlope(cx, cz);
 
-      // Biome 1 (0–85) -> Biome 2 (85–165) -> Biome 3 (165–240) smooth blends
       const t12 = smoothstep(79, 91, r + (nVal - 0.5) * 7.5);
       const t23 = smoothstep(159, 171, r + (nVal - 0.5) * 7.5);
 
@@ -245,7 +259,7 @@ export class WorldGenerator {
         colorB.lerp(colorC.setHex(BIOMES[1].slopeColor), smoothstep(0.12, 0.34, slope));
       }
 
-      faceColor.copy(colorA).lerp(colorB, t12);
+      vertColor.copy(colorA).lerp(colorB, t12);
 
       // Zone 3 volcanic desert
       colorA
@@ -255,7 +269,7 @@ export class WorldGenerator {
         colorA.lerp(colorC.setHex(BIOMES[2].slopeColor), smoothstep(0.11, 0.32, slope));
       }
 
-      faceColor.lerp(colorA, t23);
+      vertColor.lerp(colorA, t23);
 
       // Lake & shallow river sandy/pebbled shoreline and visible riverbed tint
       const waterSigned = getFreshWaterSignedDistance(cx, cz);
@@ -263,28 +277,25 @@ export class WorldGenerator {
         const bankMask = smoothstep(4.8, -0.6, waterSigned);
         const pebbleMix = smoothstep(0.35, 0.75, nVal) * smoothstep(0.4, -3.5, waterSigned);
         colorC.copy(riverSandColor).lerp(riverPebbleColor, pebbleMix * 0.65);
-        faceColor.lerp(colorC, bankMask * 0.88);
+        vertColor.lerp(colorC, bankMask * 0.88);
       }
 
       // Outer ocean shoreline sand & submerged seabed tint
       if (r > 218 && cy < 1.5) {
         const sandFactor = smoothstep(1.5, 0.15, cy);
-        faceColor.lerp(sandColor, sandFactor * 0.85);
+        vertColor.lerp(sandColor, sandFactor * 0.85);
       }
       if (cy < -0.15) {
         const deepFactor = smoothstep(-0.15, -4.0, cy);
-        faceColor.lerp(seabedColor, deepFactor * 0.9);
+        vertColor.lerp(seabedColor, deepFactor * 0.9);
       }
 
-      const facetShift =
-        0.955 + ((Math.abs(Math.sin(cx * 12.9898 + cz * 78.233)) * 43758.5453) % 1) * 0.09;
-      faceColor.multiplyScalar(facetShift);
+      colors.push(vertColor.r, vertColor.g, vertColor.b);
+    }
 
-      colors.push(
-        faceColor.r, faceColor.g, faceColor.b,
-        faceColor.r, faceColor.g, faceColor.b,
-        faceColor.r, faceColor.g, faceColor.b,
-      );
+    const pushTriangle = (i0: number, i1: number, i2: number): void => {
+      if (!inside[i0] && !inside[i1] && !inside[i2]) return;
+      indices.push(i0, i1, i2);
     };
 
     for (let iz = 0; iz < gridResolution; iz++) {
@@ -307,15 +318,28 @@ export class WorldGenerator {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
 
-    const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      flatShading: true,
-      roughness: 0.92,
-      metalness: 0.02,
-    });
+    const texFactory = TextureFactory.getInstance();
+    const terrainPbr = texFactory.getSurfaceSet('terrain');
+
+    const material = texFactory.registerMaterial(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        flatShading: false,
+        map: terrainPbr.map,
+        bumpMap: terrainPbr.bumpMap,
+        bumpScale: 0.24,
+        roughnessMap: terrainPbr.roughnessMap,
+        roughness: 0.94,
+        metalness: 0.02,
+      }),
+      terrainPbr.bumpMap,
+      0.24,
+    );
 
     this.disposableGeometries.push(geometry);
     this.disposableMaterials.push(material);
@@ -338,22 +362,38 @@ export class WorldGenerator {
     const baseX = new Float32Array(posAttr.count);
     const baseY = new Float32Array(posAttr.count);
     const baseZ = new Float32Array(posAttr.count);
+    const oceanUvs = new Float32Array(posAttr.count * 2);
 
     for (let i = 0; i < posAttr.count; i++) {
       baseX[i] = posAttr.getX(i);
       baseY[i] = WATER_LEVEL;
       baseZ[i] = posAttr.getZ(i);
       posAttr.setY(i, WATER_LEVEL);
+      oceanUvs[i * 2] = baseX[i] * 0.024;
+      oceanUvs[i * 2 + 1] = baseZ[i] * 0.024;
     }
+    waterGeom.setAttribute('uv', new THREE.BufferAttribute(oceanUvs, 2));
 
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x2299bf,
-      flatShading: true,
-      roughness: 0.24,
-      metalness: 0.16,
-      transparent: true,
-      opacity: 0.88,
-    });
+    const texFactory = TextureFactory.getInstance();
+    const oceanNormalTex = texFactory.createWaterNormalMap(1, 1);
+
+    const waterMat = texFactory.registerMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x1d8fb5,
+        flatShading: false,
+        normalMap: oceanNormalTex,
+        normalScale: new THREE.Vector2(0.58, 0.58),
+        roughness: 0.16,
+        metalness: 0.18,
+        envMapIntensity: 1.35,
+        transparent: true,
+        opacity: 0.9,
+      }),
+      null,
+      0,
+      oceanNormalTex,
+      0.58,
+    );
 
     const waterMesh = new THREE.Mesh(waterGeom, waterMat);
     waterMesh.castShadow = false;
@@ -365,6 +405,7 @@ export class WorldGenerator {
       baseX,
       baseY,
       baseZ,
+      normalTex: oceanNormalTex,
     };
 
     const seabedGeom = new THREE.CircleGeometry(1150, 48);
@@ -482,23 +523,39 @@ export class WorldGenerator {
     const baseX = new Float32Array(posAttr.count);
     const baseY = new Float32Array(posAttr.count);
     const baseZ = new Float32Array(posAttr.count);
+    const freshUvs = new Float32Array(posAttr.count * 2);
     for (let i = 0; i < posAttr.count; i++) {
       baseX[i] = posAttr.getX(i);
       baseY[i] = posAttr.getY(i);
       baseZ[i] = posAttr.getZ(i);
+      freshUvs[i * 2] = baseX[i] * 0.085;
+      freshUvs[i * 2 + 1] = baseZ[i] * 0.085;
     }
+    geometry.setAttribute('uv', new THREE.BufferAttribute(freshUvs, 2));
 
-    const material = new THREE.MeshStandardMaterial({
-      color: 0x2bc4cf,
-      emissive: 0x0b414d,
-      emissiveIntensity: 0.16,
-      flatShading: true,
-      roughness: 0.14,
-      metalness: 0.18,
-      transparent: true,
-      opacity: 0.68,
-      depthWrite: false,
-    });
+    const texFactory = TextureFactory.getInstance();
+    const freshNormalTex = texFactory.createWaterNormalMap(1, 1);
+
+    const material = texFactory.registerMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x24b8c8,
+        emissive: 0x0a3c48,
+        emissiveIntensity: 0.16,
+        flatShading: false,
+        normalMap: freshNormalTex,
+        normalScale: new THREE.Vector2(0.48, 0.48),
+        roughness: 0.11,
+        metalness: 0.22,
+        envMapIntensity: 1.45,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+      }),
+      null,
+      0,
+      freshNormalTex,
+      0.48,
+    );
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = 'freshwater_lake_river';
@@ -506,7 +563,7 @@ export class WorldGenerator {
     mesh.receiveShadow = true;
     mesh.renderOrder = 2;
 
-    this.freshWaterState = { mesh, baseX, baseY, baseZ };
+    this.freshWaterState = { mesh, baseX, baseY, baseZ, normalTex: freshNormalTex };
     this.disposableGeometries.push(geometry);
     this.disposableMaterials.push(material);
     return mesh;
@@ -651,29 +708,34 @@ export class WorldGenerator {
       }
     }
 
+    const stoneMat = this.assets.getStonePropMaterial();
     this.addInstancedBatch(
       'ruins_mossy_walls',
       this.assets.createRuinWallSegmentGeometry(false),
       mossyWalls,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_mossy_pillars',
       this.assets.createRuinPillarGeometry(false),
       mossyPillars,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_mossy_arches',
       this.assets.createRuinArchGeometry(false),
       mossyArches,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_mossy_rubble',
       this.assets.createRuinRubbleGeometry(false),
       mossyRubble,
       true,
+      stoneMat,
     );
 
     this.addInstancedBatch(
@@ -681,24 +743,28 @@ export class WorldGenerator {
       this.assets.createRuinWallSegmentGeometry(true),
       scorchedWalls,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_scorched_pillars',
       this.assets.createRuinPillarGeometry(true),
       scorchedPillars,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_scorched_arches',
       this.assets.createRuinArchGeometry(true),
       scorchedArches,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'ruins_scorched_rubble',
       this.assets.createRuinRubbleGeometry(true),
       scorchedRubble,
       true,
+      stoneMat,
     );
   }
 
@@ -815,17 +881,20 @@ export class WorldGenerator {
       }
     }
 
+    const woodMat = this.assets.getWoodPropMaterial();
     this.addInstancedBatch(
       'fallen_trees',
       this.assets.createFallenTreeGeometry(),
       logs,
       true,
+      woodMat,
     );
     this.addInstancedBatch(
       'tree_stumps',
       this.assets.createTreeStumpGeometry(),
       stumps,
       true,
+      woodMat,
     );
   }
 
@@ -920,12 +989,14 @@ export class WorldGenerator {
       this.assets.createRiverStoneGeometry(),
       riverStones,
       true,
+      this.assets.getStonePropMaterial(),
     );
     this.addInstancedBatch(
       'water_reeds',
       this.assets.createReedsGeometry(),
       reeds,
       false,
+      this.assets.getFoliagePropMaterial(),
     );
   }
 
@@ -1033,60 +1104,75 @@ export class WorldGenerator {
     sampleBand(craterCrystals, 46, 168, 232, 0.85, 1.48, 0.78, 0.9, 0.12, 0.4, 'crater_crystal');
     sampleBand(fossilBones, 34, 170, 232, 0.9, 1.38, 0.85, 1.1, 0.1, 0.3, 'fossil_bone');
 
-    // InstancedMesh batches (minimal draw calls across ~1,400+ props!)
-    this.addInstancedBatch('meadow_trees', this.assets.createMeadowTreeGeometry(), meadowTrees, true);
+    const woodMat = this.assets.getWoodPropMaterial();
+    const foliageMat = this.assets.getFoliagePropMaterial();
+    const stoneMat = this.assets.getStonePropMaterial();
+    const crystalMat = this.assets.getCrystalPropMaterial();
+
+    // InstancedMesh batches with dedicated PBR bark / foliage / stone / crystal materials
+    this.addInstancedBatch('meadow_tree_trunks', this.assets.createMeadowTreeTrunkGeometry(), meadowTrees, true, woodMat);
+    this.addInstancedBatch('meadow_tree_canopies', this.assets.createMeadowTreeCanopyGeometry(), meadowTrees, true, foliageMat);
     this.addInstancedBatch(
       'meadow_rocks',
       this.assets.createRockGeometry(0x8a9196, 0xa2a8ad),
       meadowRocks,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'meadow_bushes',
       this.assets.createBushGeometry(0x49a83e, 0x73cc4e),
       meadowBushes,
       false,
+      foliageMat,
     );
 
-    this.addInstancedBatch('pine_trees', this.assets.createPineTreeGeometry(), pineTrees, true);
+    this.addInstancedBatch('pine_tree_trunks', this.assets.createPineTreeTrunkGeometry(), pineTrees, true, woodMat);
+    this.addInstancedBatch('pine_tree_canopies', this.assets.createPineTreeCanopyGeometry(), pineTrees, true, foliageMat);
     this.addInstancedBatch(
       'forest_rocks',
       this.assets.createRockGeometry(0x6d6861, 0x847e75),
       forestRocks,
       true,
+      stoneMat,
     );
     this.addInstancedBatch(
       'forest_bushes',
       this.assets.createBushGeometry(0x2d693c, 0x45854b),
       forestBushes,
       false,
+      foliageMat,
     );
 
-    this.addInstancedBatch('crater_spires', this.assets.createCraterSpireGeometry(), craterSpires, true);
+    this.addInstancedBatch('crater_spires', this.assets.createCraterSpireGeometry(), craterSpires, true, stoneMat);
     this.addInstancedBatch(
       'desert_rocks',
       this.assets.createRockGeometry(0x9a5638, 0xb87046),
       desertRocks,
       true,
+      stoneMat,
     );
-    this.addInstancedBatch('dry_trees', this.assets.createDryTreeGeometry(), dryTrees, true);
+    this.addInstancedBatch('dry_trees', this.assets.createDryTreeGeometry(), dryTrees, true, woodMat);
     this.addInstancedBatch(
       'desert_bushes',
       this.assets.createBushGeometry(0x9c8244, 0xb89a54),
       desertBushes,
       false,
+      foliageMat,
     );
     this.addInstancedBatch(
       'crater_crystals',
       this.assets.createCraterCrystalGeometry(),
       craterCrystals,
       true,
+      crystalMat,
     );
     this.addInstancedBatch(
       'fossil_bones',
       this.assets.createFossilBoneGeometry(),
       fossilBones,
       true,
+      stoneMat,
     );
   }
 
@@ -1095,11 +1181,12 @@ export class WorldGenerator {
     geometry: THREE.BufferGeometry,
     instances: PropInstanceSpec[],
     castShadow: boolean,
+    material: THREE.Material = this.assets.getPropMaterial(),
   ): void {
     this.disposableGeometries.push(geometry);
     if (instances.length === 0) return;
 
-    const mesh = new THREE.InstancedMesh(geometry, this.assets.getPropMaterial(), instances.length);
+    const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
     mesh.name = name;
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;

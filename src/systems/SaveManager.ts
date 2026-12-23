@@ -6,6 +6,16 @@ export const SAVE_STORAGE_KEY = 'primal_splice_save_v1';
 const PLAYER_NAME_KEY = 'primal_splice_player_name_v1';
 const SETTINGS_STORAGE_KEY = 'primal_splice_settings_v1';
 
+function getDefaultGraphicsModeForDevice(): GraphicsMode {
+  if (typeof window === 'undefined') return 'high';
+  const isMobile =
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    window.matchMedia('(pointer: coarse)').matches ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  return isMobile ? 'normal' : 'high';
+}
+
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   cameraSensitivity: 1.0,
   cameraShake: true,
@@ -100,9 +110,10 @@ export class SaveManager {
   }
 
   loadSettings(): GameSettings {
+    const deviceDefaultGfx = getDefaultGraphicsModeForDevice();
     try {
       const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-      if (!raw) return { ...DEFAULT_GAME_SETTINGS };
+      if (!raw) return { ...DEFAULT_GAME_SETTINGS, graphicsMode: deviceDefaultGfx };
       const parsed = JSON.parse(raw) as Partial<GameSettings>;
       const sens =
         typeof parsed.cameraSensitivity === 'number' && Number.isFinite(parsed.cameraSensitivity)
@@ -113,9 +124,11 @@ export class SaveManager {
           ? parsed.cameraShake
           : DEFAULT_GAME_SETTINGS.cameraShake;
       const graphics: GraphicsMode =
-        parsed.graphicsMode === 'low' || parsed.graphicsMode === 'normal'
+        parsed.graphicsMode === 'high' ||
+        parsed.graphicsMode === 'normal' ||
+        parsed.graphicsMode === 'low'
           ? parsed.graphicsMode
-          : DEFAULT_GAME_SETTINGS.graphicsMode;
+          : deviceDefaultGfx;
       const cutscene: CutsceneMode =
         parsed.cutsceneMode === 'fast' || parsed.cutsceneMode === 'full'
           ? parsed.cutsceneMode
@@ -134,16 +147,20 @@ export class SaveManager {
         voiceVolume: clampVol(parsed.voiceVolume, DEFAULT_GAME_SETTINGS.voiceVolume),
       };
     } catch {
-      return { ...DEFAULT_GAME_SETTINGS };
+      return { ...DEFAULT_GAME_SETTINGS, graphicsMode: deviceDefaultGfx };
     }
   }
 
   saveSettings(settings: GameSettings): GameSettings {
     const clampVol = (v: number): number => Math.max(0, Math.min(1, Math.round(v * 20) / 20));
+    const graphics: GraphicsMode =
+      settings.graphicsMode === 'high' || settings.graphicsMode === 'low'
+        ? settings.graphicsMode
+        : 'normal';
     const clean: GameSettings = {
       cameraSensitivity: Math.max(0.5, Math.min(2.0, Math.round(settings.cameraSensitivity * 10) / 10)),
       cameraShake: Boolean(settings.cameraShake),
-      graphicsMode: settings.graphicsMode === 'low' ? 'low' : 'normal',
+      graphicsMode: graphics,
       cutsceneMode: settings.cutsceneMode === 'fast' ? 'fast' : 'full',
       bgmVolume: clampVol(settings.bgmVolume),
       sfxVolume: clampVol(settings.sfxVolume),

@@ -41,22 +41,26 @@ const SKILL_KEY_MAP: Readonly<Record<string, number>> = {
 };
 
 const MOUSE_SENSITIVITY = 0.0028;
-const TOUCH_LOOK_SENSITIVITY = 0.0055;
-const MAX_DELTA_CLAMP = 110;
+const TOUCH_LOOK_SENSITIVITY = 0.0052;
+const MOUSE_SPIKE_CLAMP = 95;
+const TOUCH_SPIKE_CLAMP = 48;
 
 /**
  * Unified desktop & mobile input manager:
  * - Keyboard WASD/Arrows movement (normalized), Space/Click melee, F absorb, 1-3/QER skills
  * - Desktop Pointer Lock on canvas click + Right-Click drag camera look fallback + mouse wheel zoom
- * - Mobile Virtual Joystick vector + multi-touch right-screen camera look delta
+ * - Mobile Virtual Joystick vector + coalesced multi-touch camera look pixel accumulator
+ *   (decoupled from camera math so Android touchmove never stutters)
  * - Automatically exits Pointer Lock whenever inputLocked becomes true (modals/menus/gameover)
  */
 export class InputManager {
   private readonly pressedKeys = new Set<string>();
   private readonly touchVector: MoveVector = { x: 0, z: 0 };
   private zoomDelta = 0;
-  private cameraYawDelta = 0;
-  private cameraPitchDelta = 0;
+  private pendingLookX = 0;
+  private pendingLookY = 0;
+  private pendingMouseYaw = 0;
+  private pendingMousePitch = 0;
   private sensitivityMultiplier = 1.0;
   private pendingAttack: AttackRequest | null = null;
   private pendingInteract = false;
@@ -124,8 +128,10 @@ export class InputManager {
       this.pressedKeys.clear();
       this.touchVector.x = 0;
       this.touchVector.z = 0;
-      this.cameraYawDelta = 0;
-      this.cameraPitchDelta = 0;
+      this.pendingLookX = 0;
+      this.pendingLookY = 0;
+      this.pendingMouseYaw = 0;
+      this.pendingMousePitch = 0;
       this.pendingAttack = null;
       this.pendingInteract = false;
       this.pendingSkillIndex = null;
@@ -147,20 +153,27 @@ export class InputManager {
     this.sensitivityMultiplier = Math.max(0.5, Math.min(2.0, multiplier));
   }
 
-  /** Adds right-screen touch drag pixel deltas to camera look accumulator. */
+  /**
+   * Accumulates right-screen touch drag pixel deltas with Android spike clamping (±48px per sample).
+   * Camera rotation itself is applied once per render frame inside GameEngine/CameraRig.
+   */
   addTouchLookDelta(dx: number, dy: number): void {
     if (this.inputLocked) return;
-    const clampedX = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
-    const clampedY = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
-    this.cameraYawDelta += clampedX * TOUCH_LOOK_SENSITIVITY * this.sensitivityMultiplier;
-    this.cameraPitchDelta += clampedY * TOUCH_LOOK_SENSITIVITY * this.sensitivityMultiplier;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const clampedX = Math.max(-TOUCH_SPIKE_CLAMP, Math.min(TOUCH_SPIKE_CLAMP, dx));
+    const clampedY = Math.max(-TOUCH_SPIKE_CLAMP, Math.min(TOUCH_SPIKE_CLAMP, dy));
+    this.pendingLookX += clampedX;
+    this.pendingLookY += clampedY;
   }
 
   consumeCameraDelta(out: CameraLookDelta = { yaw: 0, pitch: 0 }): CameraLookDelta {
-    out.yaw = this.cameraYawDelta;
-    out.pitch = this.cameraPitchDelta;
-    this.cameraYawDelta = 0;
-    this.cameraPitchDelta = 0;
+    const touchScale = TOUCH_LOOK_SENSITIVITY * this.sensitivityMultiplier;
+    out.yaw = this.pendingMouseYaw + this.pendingLookX * touchScale;
+    out.pitch = this.pendingMousePitch + this.pendingLookY * touchScale;
+    this.pendingLookX = 0;
+    this.pendingLookY = 0;
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
     return out;
   }
 
@@ -349,10 +362,10 @@ export class InputManager {
     if (this.inputLocked) return;
 
     if (this.pointerLocked) {
-      const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementX));
-      const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, e.movementY));
-      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
-      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
+      const mx = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, e.movementX));
+      const my = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, e.movementY));
+      this.pendingMouseYaw += mx * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
+      this.pendingMousePitch += my * MOUSE_SENSITIVITY * this.sensitivityMultiplier;
       return;
     }
 
@@ -362,10 +375,10 @@ export class InputManager {
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
 
-      const mx = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dx));
-      const my = Math.max(-MAX_DELTA_CLAMP, Math.min(MAX_DELTA_CLAMP, dy));
-      this.cameraYawDelta += mx * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
-      this.cameraPitchDelta += my * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
+      const mx = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, dx));
+      const my = Math.max(-MOUSE_SPIKE_CLAMP, Math.min(MOUSE_SPIKE_CLAMP, dy));
+      this.pendingMouseYaw += mx * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
+      this.pendingMousePitch += my * MOUSE_SENSITIVITY * 1.25 * this.sensitivityMultiplier;
     }
   }
 
