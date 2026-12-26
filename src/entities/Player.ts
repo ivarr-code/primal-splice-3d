@@ -169,7 +169,12 @@ export class Player {
   private _waterDepth = 0;
   private currentBiome: BiomeConfig | null = null;
 
-  private chimeraHandles: ChimeraAnimHandles = { wings: [], arms: [], swayTails: [] };
+  private chimeraHandles: ChimeraAnimHandles = {
+    wings: [],
+    arms: [],
+    swayTails: [],
+    tailMidPivots: [],
+  };
   private targetVisualScale = 1.0;
   private currentVisualScale = 1.0;
 
@@ -313,6 +318,15 @@ export class Player {
     if (this.socketPopTimer <= 0) {
       this.rig.legMutateLeft.scale.set(1, 1, 1);
       this.rig.legMutateRight.scale.set(1, 1, 1);
+    }
+    if (this.chimeraHandles.scorpionMidPivot) {
+      this.chimeraHandles.scorpionMidPivot.rotation.set(0, 0, 0);
+    }
+    for (let i = 0; i < this.chimeraHandles.swayTails.length; i++) {
+      this.chimeraHandles.swayTails[i].rotation.x = 0;
+    }
+    for (let i = 0; i < this.chimeraHandles.tailMidPivots.length; i++) {
+      this.chimeraHandles.tailMidPivots[i].rotation.set(0, 0, 0);
     }
   }
 
@@ -882,7 +896,9 @@ export class Player {
       }
     }
 
-    this.updatePostureBlend(dt, 7.5);
+    if (!this.isDodging) {
+      this.updatePostureBlend(dt, 7.5);
+    }
     this.updateSocketPop(dt);
 
     const scaleAlpha = 1 - Math.exp(-8 * dt);
@@ -1217,6 +1233,98 @@ export class Player {
       return;
     }
 
+    // UNIVERSAL 360° Tucked Forward / Shoulder Roll across ALL 5 postures (humanoid, agile, quadruped, hunched, low_prowl)!
+    // Checked BEFORE walk/run gait & posture updates so normal locomotion NEVER overrides or resists rollPivot!
+    if (this.dodgeTimer > 0) {
+      const t = Math.min(1, this.dodgeElapsed / DODGE_DURATION);
+      const side = this.dodgeShoulderSide;
+
+      if (t >= 0.82 && !this.dodgeLandDustTriggered) {
+        this.dodgeLandDustTriggered = true;
+        this.dodgeLandDustPending = true;
+      }
+
+      // Stage 1 (0.00 -> 0.16): Crouch & dive low (pivotY 0.85 -> 0.42, rotX 0 -> 0.85 rad, compact tuck 0 -> 1)
+      // Stage 2 (0.16 -> 0.80): Full 360° tucked somersault around center of mass (0.85 -> 2*PI) + shoulder tilt ±0.22 rad
+      // Stage 3 (0.80 -> 1.00): Clean recovery back into the active posture (humanoid/quadruped/hunched/low_prowl/agile)
+      let rollX = 0;
+      let rollZ = 0;
+      let tuck = 0;
+      let pivotY = ROLL_PIVOT_REST_Y;
+
+      if (t < 0.16) {
+        const s1 = smooth01(t / 0.16);
+        tuck = s1;
+        pivotY = ROLL_PIVOT_REST_Y - (ROLL_PIVOT_REST_Y - 0.42) * s1;
+        rollX = 0.85 * s1;
+        rollZ = side * 0.22 * s1;
+      } else if (t <= 0.8) {
+        const u = (t - 0.16) / 0.64;
+        const uCurve = Math.min(1, u + Math.sin(u * Math.PI) * 0.14);
+        tuck = 1.0;
+        pivotY = 0.41 + Math.sin(u * Math.PI) * 0.05;
+        rollX = 0.85 + (Math.PI * 2 - 0.85) * uCurve;
+        rollZ = side * 0.22 * Math.cos(u * Math.PI * 0.5);
+      } else {
+        const s3 = smooth01((t - 0.8) / 0.2);
+        tuck = 1 - s3;
+        pivotY = 0.42 + (ROLL_PIVOT_REST_Y - 0.42) * s3;
+        rollX = Math.PI * 2;
+        rollZ = 0;
+      }
+
+      const invTuck = 1 - tuck;
+      const armScaleY = p.armScaleY * invTuck + 0.92 * tuck;
+
+      // Lift out of quadruped/low_prowl drop during full tuck so the ball rolls cleanly ON the ground surface
+      this.rig.bodyPivot.position.set(0, p.bodyDropY * invTuck, 0);
+      this.rig.bodyPivot.rotation.set(0, 0, 0);
+      this.rig.rollPivot.position.set(0, pivotY, 0);
+      this.rig.rollPivot.rotation.set(rollX, 0, rollZ);
+
+      // Smoothly curl ANY active posture into one tight fetal ball, then unfold right back to that posture!
+      this.rig.torsoGroup.position.y = 0.88;
+      this.rig.torsoGroup.scale.set(p.torsoScaleX * invTuck + 1.0 * tuck, 1, 1);
+      this.rig.torsoGroup.rotation.set(p.torsoPitch * invTuck + 0.72 * tuck, 0, 0);
+      this.rig.headGroup.rotation.set(p.headCounterPitch * invTuck + 0.78 * tuck, 0, 0);
+
+      this.rig.leftArmPivot.rotation.set(
+        p.armBasePitch * invTuck - 1.15 * tuck,
+        0,
+        p.armSplayZ * invTuck + 0.34 * tuck,
+      );
+      this.rig.rightArmPivot.rotation.set(
+        p.armBasePitch * invTuck - 1.15 * tuck,
+        0,
+        -p.armSplayZ * invTuck - 0.34 * tuck,
+      );
+      this.rig.leftArmPivot.scale.set(1, armScaleY, 1);
+      this.rig.rightArmPivot.scale.set(1, armScaleY, 1);
+      this.rig.leftElbowPivot.rotation.set(-1.45 * tuck, 0, 0);
+      this.rig.rightElbowPivot.rotation.set(-1.45 * tuck, 0, 0);
+
+      this.rig.leftLegPivot.rotation.set(
+        p.legBasePitch * invTuck - 1.28 * tuck,
+        0,
+        p.legSplayZ * invTuck + 0.08 * tuck,
+      );
+      this.rig.rightLegPivot.rotation.set(
+        p.legBasePitch * invTuck - 1.28 * tuck,
+        0,
+        -p.legSplayZ * invTuck - 0.08 * tuck,
+      );
+      this.rig.leftKneePivot.rotation.set(1.7 * tuck, 0, 0);
+      this.rig.rightKneePivot.rotation.set(1.7 * tuck, 0, 0);
+      this.rig.legMutateLeft.scale.set(1, 1 - 0.24 * tuck, 1);
+      this.rig.legMutateRight.scale.set(1, 1 - 0.24 * tuck, 1);
+
+      this.syncChimeraAppendages(dt, 1.0, false, tuck);
+      return;
+    }
+
+    // Guarantee rollPivot, knees, elbows & curled tails stay cleanly reset outside Dodge-Roll!
+    this.resetRollJoints();
+
     const moveRatio = this.currentSpeedRatio;
     if (moveRatio > 0.03) {
       const cycleRate =
@@ -1299,176 +1407,6 @@ export class Player {
     this.rig.leftArmPivot.scale.set(1, p.armScaleY, 1);
     this.rig.rightArmPivot.scale.set(1, p.armScaleY, 1);
 
-    // Authentic Center-of-Mass Tucked Dodge-Roll / Posture-Adaptive Evade Animation!
-    if (this.dodgeTimer > 0) {
-      const t = Math.min(1, this.dodgeElapsed / DODGE_DURATION);
-      const side = this.dodgeShoulderSide;
-
-      if (t >= 0.84 && !this.dodgeLandDustTriggered) {
-        this.dodgeLandDustTriggered = true;
-        this.dodgeLandDustPending = true;
-      }
-
-      if (this.posture === 'quadruped') {
-        // Quadruped: Low Bounding Vault + smooth shoulder-tuck landing parallel to ground!
-        const s1 = smooth01(t / 0.2);
-        const s3 = t > 0.76 ? smooth01((t - 0.76) / 0.24) : 0;
-        const vault = t < 0.2 ? 0 : t <= 0.76 ? Math.sin(((t - 0.2) / 0.56) * Math.PI) : 0;
-        const rollZ = t >= 0.55 && t <= 0.92 ? Math.sin(((t - 0.55) / 0.37) * Math.PI) * 0.52 * side : 0;
-        const drop = -0.26 * s1 * (1 - s3) + vault * 0.3;
-
-        this.rig.bodyPivot.position.set(0, p.bodyDropY, 0);
-        this.rig.bodyPivot.rotation.set(0, 0, 0);
-        this.rig.rollPivot.position.set(0, ROLL_PIVOT_REST_Y + drop, 0);
-        this.rig.rollPivot.rotation.set(-0.22 * vault + 0.14 * s1 * (1 - vault), 0, rollZ);
-        this.rig.torsoGroup.position.y = 0.88;
-        this.rig.torsoGroup.rotation.set(p.torsoPitch - 0.18 * vault + 0.16 * s1 * (1 - vault), 0, 0);
-        this.rig.headGroup.rotation.set(p.headCounterPitch + 0.22 * s1 * (1 - s3), 0, 0);
-        this.rig.leftArmPivot.rotation.set(p.armBasePitch - 0.95 * vault + 0.3 * s1 * (1 - vault), 0, p.armSplayZ + 0.14);
-        this.rig.rightArmPivot.rotation.set(p.armBasePitch - 0.95 * vault + 0.3 * s1 * (1 - vault), 0, -p.armSplayZ - 0.14);
-        this.rig.leftElbowPivot.rotation.set(-0.55 * (1 - vault) * s1 * (1 - s3), 0, 0);
-        this.rig.rightElbowPivot.rotation.set(-0.55 * (1 - vault) * s1 * (1 - s3), 0, 0);
-        this.rig.leftLegPivot.rotation.set(p.legBasePitch + 0.95 * vault - 0.5 * s1 * (1 - vault), 0, p.legSplayZ);
-        this.rig.rightLegPivot.rotation.set(p.legBasePitch + 0.95 * vault - 0.5 * s1 * (1 - vault), 0, -p.legSplayZ);
-        this.rig.leftKneePivot.rotation.set(0.65 * s1 * (1 - s3), 0, 0);
-        this.rig.rightKneePivot.rotation.set(0.65 * s1 * (1 - s3), 0, 0);
-        this.syncChimeraAppendages(dt, 1.0, false, vault * 0.75);
-        return;
-      }
-
-      if (this.posture === 'hunched') {
-        // Hunched Brute: Heavy Diagonal Shoulder Roll around center of mass!
-        let rollX = 0;
-        let rollZ = 0;
-        let tuck = 0;
-        let pivotY = ROLL_PIVOT_REST_Y;
-
-        if (t < 0.18) {
-          const s1 = smooth01(t / 0.18);
-          tuck = s1;
-          pivotY = ROLL_PIVOT_REST_Y - 0.38 * s1;
-          rollX = 0.72 * s1;
-          rollZ = side * 0.56 * s1;
-        } else if (t <= 0.78) {
-          const u = (t - 0.18) / 0.6;
-          const uFast = Math.min(1, u + Math.sin(u * Math.PI) * 0.12);
-          tuck = 1.0;
-          pivotY = 0.45 + Math.sin(u * Math.PI) * 0.06;
-          rollX = 0.72 + (Math.PI * 2 - 0.72) * uFast;
-          rollZ = side * 0.56 * (1 - u);
-        } else {
-          const s3 = smooth01((t - 0.78) / 0.22);
-          tuck = 1 - s3;
-          pivotY = 0.46 + (ROLL_PIVOT_REST_Y - 0.46) * s3;
-          rollX = Math.PI * 2;
-          rollZ = 0;
-        }
-
-        this.rig.bodyPivot.position.set(0, p.bodyDropY * (1 - tuck * 0.65), 0);
-        this.rig.bodyPivot.rotation.set(0, 0, 0);
-        this.rig.rollPivot.position.set(0, pivotY, 0);
-        this.rig.rollPivot.rotation.set(rollX, 0, rollZ);
-        this.rig.torsoGroup.position.y = 0.88;
-        this.rig.torsoGroup.rotation.set(p.torsoPitch + 0.55 * tuck, -0.25 * side * tuck, 0);
-        this.rig.headGroup.rotation.set(p.headCounterPitch + 0.7 * tuck, 0, 0);
-        this.rig.leftArmPivot.rotation.set(p.armBasePitch - 1.05 * tuck, 0, 0.45 * tuck + p.armSplayZ);
-        this.rig.rightArmPivot.rotation.set(p.armBasePitch - 1.05 * tuck, 0, -0.45 * tuck - p.armSplayZ);
-        this.rig.leftElbowPivot.rotation.set(-1.35 * tuck, 0, 0);
-        this.rig.rightElbowPivot.rotation.set(-1.35 * tuck, 0, 0);
-        this.rig.leftLegPivot.rotation.set(p.legBasePitch * (1 - tuck) - 1.12 * tuck, 0, p.legSplayZ + 0.06 * tuck);
-        this.rig.rightLegPivot.rotation.set(p.legBasePitch * (1 - tuck) - 1.12 * tuck, 0, -p.legSplayZ - 0.06 * tuck);
-        this.rig.leftKneePivot.rotation.set(1.55 * tuck, 0, 0);
-        this.rig.rightKneePivot.rotation.set(1.55 * tuck, 0, 0);
-        this.rig.legMutateLeft.scale.set(1, 1 - 0.2 * tuck, 1);
-        this.rig.legMutateRight.scale.set(1, 1 - 0.2 * tuck, 1);
-        this.syncChimeraAppendages(dt, 1.0, false, tuck);
-        return;
-      }
-
-      if (this.posture === 'low_prowl') {
-        // Reptilian Whip-Dash: ultra-low belly-skimming surge with sinuous S-whip & sweeping tail!
-        const s1 = smooth01(t / 0.18);
-        const s3 = t > 0.78 ? smooth01((t - 0.78) / 0.22) : 0;
-        const lowBlend = s1 * (1 - s3);
-        const whip = Math.sin(t * Math.PI * 3.0) * lowBlend;
-
-        this.rig.bodyPivot.position.set(0, p.bodyDropY, 0);
-        this.rig.bodyPivot.rotation.set(0, 0, 0);
-        this.rig.rollPivot.position.set(0, ROLL_PIVOT_REST_Y - 0.26 * lowBlend, 0);
-        this.rig.rollPivot.rotation.set(0.08 * lowBlend, 0, whip * 0.22);
-        this.rig.torsoGroup.position.y = 0.88;
-        this.rig.torsoGroup.rotation.set(p.torsoPitch + 0.18 * lowBlend, whip * 0.46, 0);
-        this.rig.headGroup.rotation.set(p.headCounterPitch - 0.1 * lowBlend, -whip * 0.35, 0);
-        this.rig.leftArmPivot.rotation.set(p.armBasePitch + 0.65 * lowBlend, 0, 0.72);
-        this.rig.rightArmPivot.rotation.set(p.armBasePitch + 0.65 * lowBlend, 0, -0.72);
-        this.rig.leftElbowPivot.rotation.set(-0.4 * lowBlend, 0, 0);
-        this.rig.rightElbowPivot.rotation.set(-0.4 * lowBlend, 0, 0);
-        this.rig.leftLegPivot.rotation.set(p.legBasePitch + 0.85 * lowBlend, 0, 0.52);
-        this.rig.rightLegPivot.rotation.set(p.legBasePitch + 0.85 * lowBlend, 0, -0.52);
-        this.rig.leftKneePivot.rotation.set(0.55 * lowBlend, 0, 0);
-        this.rig.rightKneePivot.rotation.set(0.55 * lowBlend, 0, 0);
-        this.syncChimeraAppendages(dt, 1.0, false, lowBlend * 0.8);
-        return;
-      }
-
-      // Humanoid & Agile: 3-Phase Compact Tucked Combat Shoulder Roll (0.38s)!
-      // Stage 1 (0.00 -> 0.18): Crouch & dive low (pivotY 0.85 -> 0.42, rotX 0 -> 0.9 rad)
-      // Stage 2 (0.18 -> 0.78): Compact ball tuck rolling 0.9 -> 2*PI around center of mass hugging ground (~0.40..0.46)
-      // Stage 3 (0.78 -> 1.00): Uncurl limbs cleanly back to upright combat stance!
-      let rollX = 0;
-      let rollZ = 0;
-      let tuck = 0;
-      let pivotY = ROLL_PIVOT_REST_Y;
-
-      if (t < 0.18) {
-        const s1 = smooth01(t / 0.18);
-        tuck = s1;
-        pivotY = ROLL_PIVOT_REST_Y - (ROLL_PIVOT_REST_Y - 0.42) * s1;
-        rollX = 0.9 * s1;
-        rollZ = side * 0.24 * s1;
-      } else if (t <= 0.78) {
-        const u = (t - 0.18) / 0.6;
-        // Brisk middle acceleration curve for snappy martial-arts combat shoulder roll
-        const uCurve = Math.min(1, u + Math.sin(u * Math.PI) * 0.14);
-        tuck = 1.0;
-        pivotY = 0.41 + Math.sin(u * Math.PI) * 0.05;
-        rollX = 0.9 + (Math.PI * 2 - 0.9) * uCurve;
-        rollZ = side * 0.24 * Math.sin((1 - u) * Math.PI * 0.5);
-      } else {
-        const s3 = smooth01((t - 0.78) / 0.22);
-        tuck = 1 - s3;
-        pivotY = 0.42 + (ROLL_PIVOT_REST_Y - 0.42) * s3;
-        rollX = Math.PI * 2;
-        rollZ = 0;
-      }
-
-      this.rig.bodyPivot.position.set(0, p.bodyDropY * (1 - tuck), 0);
-      this.rig.bodyPivot.rotation.set(0, 0, 0);
-      this.rig.rollPivot.position.set(0, pivotY, 0);
-      this.rig.rollPivot.rotation.set(rollX, 0, rollZ);
-
-      // Curl spine, tuck chin to chest, hug forearms across shoulders, pull knees tight to chest!
-      this.rig.torsoGroup.position.y = 0.88;
-      this.rig.torsoGroup.rotation.set(p.torsoPitch * (1 - tuck) + 0.68 * tuck, 0, 0);
-      this.rig.headGroup.rotation.set(p.headCounterPitch * (1 - tuck) + 0.76 * tuck, 0, 0);
-      this.rig.leftArmPivot.rotation.set(p.armBasePitch * (1 - tuck) - 1.12 * tuck, 0, 0.34 * tuck + p.armSplayZ);
-      this.rig.rightArmPivot.rotation.set(p.armBasePitch * (1 - tuck) - 1.12 * tuck, 0, -0.34 * tuck - p.armSplayZ);
-      this.rig.leftElbowPivot.rotation.set(-1.42 * tuck, 0, 0);
-      this.rig.rightElbowPivot.rotation.set(-1.42 * tuck, 0, 0);
-      this.rig.leftLegPivot.rotation.set(p.legBasePitch * (1 - tuck) - 1.26 * tuck, 0, p.legSplayZ + 0.06 * tuck);
-      this.rig.rightLegPivot.rotation.set(p.legBasePitch * (1 - tuck) - 1.26 * tuck, 0, -p.legSplayZ - 0.06 * tuck);
-      this.rig.leftKneePivot.rotation.set(1.68 * tuck, 0, 0);
-      this.rig.rightKneePivot.rotation.set(1.68 * tuck, 0, 0);
-      this.rig.legMutateLeft.scale.set(1, 1 - 0.22 * tuck, 1);
-      this.rig.legMutateRight.scale.set(1, 1 - 0.22 * tuck, 1);
-
-      this.syncChimeraAppendages(dt, 1.0, false, tuck);
-      return;
-    }
-
-    // Guarantee rollPivot, knees & elbows stay cleanly reset outside Dodge-Roll!
-    this.resetRollJoints();
-
     let torsoTwistY = spineSwayY;
     let attackLeanX = 0;
     if (this.attackAnimTimer > 0) {
@@ -1547,11 +1485,11 @@ export class Player {
       for (let k = 0; k < 2; k++) {
         const w = k === 0 ? lw : rw;
         if (rollTuck > 0.01) {
-          w.root.rotation.x = 0.42 * (1 - rollTuck) + 0.12 * rollTuck;
-          w.root.rotation.z = w.side * (0.18 * (1 - rollTuck) - 0.46 * rollTuck);
-          w.root.rotation.y = -w.side * (0.22 + 0.88 * rollTuck);
-          w.outer.rotation.z = w.side * (-0.38 * rollTuck);
-          w.outer.rotation.y = -w.side * (0.08 + 0.92 * rollTuck);
+          w.root.rotation.x = 0.42 * (1 - rollTuck) + 0.08 * rollTuck;
+          w.root.rotation.z = w.side * (0.18 * (1 - rollTuck) - 0.52 * rollTuck);
+          w.root.rotation.y = -w.side * (0.22 + 1.05 * rollTuck);
+          w.outer.rotation.z = w.side * (-0.42 * rollTuck);
+          w.outer.rotation.y = -w.side * (0.08 + 1.15 * rollTuck);
         } else {
           // Heroic angled wing pitch (0.42 rad) so layered plumage & fanned primaries show proudly in TPS!
           w.root.rotation.x = 0.42 - (this.isLeaping ? 0.24 : 0);
@@ -1572,23 +1510,28 @@ export class Player {
       rightArm.scale.set(1, this.poseCur.armScaleY, 1);
     }
 
-    // Scorpion overhead venomous tail curls tightly inward during dodge-roll tuck
+    // Scorpion overhead venomous tail curls tightly inward over back during 360° dodge-roll
     if (this.chimeraHandles.scorpionTail) {
       const whip = this.tailWhipTimer > 0 ? Math.sin((this.tailWhipTimer / 0.28) * Math.PI) * 0.92 : 0;
       this.chimeraHandles.scorpionTail.rotation.x =
-        whip + Math.sin(this.idleCycle * 1.1) * 0.08 * (1 - rollTuck) + 0.72 * rollTuck;
+        whip + Math.sin(this.idleCycle * 1.1) * 0.08 * (1 - rollTuck) + 0.48 * rollTuck;
+      if (this.chimeraHandles.scorpionMidPivot) {
+        this.chimeraHandles.scorpionMidPivot.rotation.x = 0.62 * rollTuck;
+      }
     }
 
-    // Reptilian / Fox swaying tails (Crocodile / Komodo / Cobra / Fox) tuck/whip smoothly
+    // Reptilian / Fox / Feline tails (Crocodile / Komodo / Cobra / Fox / Tiger / Lion / Wolf):
+    // Curl smoothly upward & forward along the spine curve during 360° roll so tail never sticks into ground!
     const tailAmp =
-      this.posture === 'low_prowl'
-        ? 0.34 + moveRatio * 0.36 + rollTuck * 0.45
-        : (0.14 + moveRatio * 0.28) * (1 - rollTuck * 0.7);
+      (this.posture === 'low_prowl' ? 0.34 + moveRatio * 0.36 : 0.14 + moveRatio * 0.28) *
+      (1 - rollTuck * 0.85);
     for (let i = 0; i < this.chimeraHandles.swayTails.length; i++) {
       this.chimeraHandles.swayTails[i].rotation.y =
-        Math.sin(this.idleCycle * (2.3 + rollTuck * 3.0) + i * 0.8) * tailAmp;
-      this.chimeraHandles.swayTails[i].rotation.x =
-        this.posture === 'low_prowl' ? 0 : -0.55 * rollTuck;
+        Math.sin(this.idleCycle * 2.3 + i * 0.8) * tailAmp;
+      this.chimeraHandles.swayTails[i].rotation.x = 1.08 * rollTuck;
+    }
+    for (let i = 0; i < this.chimeraHandles.tailMidPivots.length; i++) {
+      this.chimeraHandles.tailMidPivots[i].rotation.x = 1.22 * rollTuck;
     }
 
     if (this.chimeraHandles.shellGuardAura && this.chimeraHandles.shellGuardAura.visible) {

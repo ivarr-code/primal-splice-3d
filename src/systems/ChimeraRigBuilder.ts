@@ -26,7 +26,9 @@ export interface ChimeraAnimHandles {
   wings: Array<[WingRigHandle, WingRigHandle]>;
   arms: Array<[THREE.Group, THREE.Group]>;
   scorpionTail?: THREE.Group;
+  scorpionMidPivot?: THREE.Group;
   swayTails: THREE.Group[];
+  tailMidPivots: THREE.Group[];
   shellGuardAura?: THREE.Mesh;
 }
 
@@ -177,6 +179,7 @@ export class ChimeraRigBuilder {
       wings: [],
       arms: [],
       swayTails: [],
+      tailMidPivots: [],
     };
 
     const indexed: IndexedDna[] = activeDNA.map((data, order) => ({ data, order }));
@@ -256,17 +259,19 @@ export class ChimeraRigBuilder {
     }
 
     if (hasScorpion) {
-      handles.scorpionTail = this.attachScorpionTail(rig.sockets.socket_tail, hasTurtle);
+      const scorp = this.attachScorpionTail(rig.sockets.socket_tail, hasTurtle);
+      handles.scorpionTail = scorp.pivot;
+      handles.scorpionMidPivot = scorp.midPivot;
     }
     if (lowTailGroup.primary) {
-      handles.swayTails.push(
-        this.buildPrimaryLowTail(
-          rig.sockets.socket_tail,
-          lowTailGroup.primary.id,
-          hasScorpion,
-          lowTailGroup.secondaries.map((s) => s.id),
-        ),
+      const lowTail = this.buildPrimaryLowTail(
+        rig.sockets.socket_tail,
+        lowTailGroup.primary.id,
+        hasScorpion,
+        lowTailGroup.secondaries.map((s) => s.id),
       );
+      handles.swayTails.push(lowTail.pivot);
+      handles.tailMidPivots.push(lowTail.midPivot);
     }
 
     return handles;
@@ -289,6 +294,7 @@ export class ChimeraRigBuilder {
       wings: [],
       arms: [],
       swayTails: [],
+      tailMidPivots: [],
     };
 
     const headSlot = zoneMap.head;
@@ -1660,18 +1666,20 @@ export class ChimeraRigBuilder {
     }
 
     if (sp === 'scorpion') {
-      const pivot = this.attachScorpionTail(tailSocket, false);
-      pivot.scale.setScalar(lvScale);
-      handles.scorpionTail = pivot;
-      tailSegments.push(...pivot.children);
+      const scorp = this.attachScorpionTail(tailSocket, false);
+      scorp.pivot.scale.setScalar(lvScale);
+      handles.scorpionTail = scorp.pivot;
+      handles.scorpionMidPivot = scorp.midPivot;
+      tailSegments.push(...scorp.pivot.children);
       return { wingPivots, backParts, tailSegments };
     }
 
     if (sp === 'crocodile' || sp === 'komodo' || sp === 'cobra' || sp === 'fox' || sp === 'arctic_fox') {
-      const pivot = this.buildPrimaryLowTail(tailSocket, sp, false, []);
-      pivot.scale.setScalar(lvScale);
-      handles.swayTails.push(pivot);
-      tailSegments.push(...pivot.children);
+      const lowTail = this.buildPrimaryLowTail(tailSocket, sp, false, []);
+      lowTail.pivot.scale.setScalar(lvScale);
+      handles.swayTails.push(lowTail.pivot);
+      handles.tailMidPivots.push(lowTail.midPivot);
+      tailSegments.push(...lowTail.pivot.children);
       return { wingPivots, backParts, tailSegments };
     }
 
@@ -1691,12 +1699,16 @@ export class ChimeraRigBuilder {
       pivot.position.set(0, -0.06, -0.06);
       pivot.scale.setScalar(lvScale);
       const s1 = this.makeMesh(new THREE.CapsuleGeometry(0.08, 0.42, 4, 7), mainMat, [0, -0.04, -0.32], [Math.PI / 2 - 0.15, 0, 0]);
-      const s2 = this.makeMesh(new THREE.CapsuleGeometry(0.065, 0.44, 4, 7), mainMat, [0, -0.08, -0.78], [Math.PI / 2 + 0.12, 0, 0]);
-      const tip = this.makeMesh(new THREE.SphereGeometry(0.11, 7, 6), accentMat, [0, -0.03, -1.14], [0, 0, 0], [0.95, 0.95, 1.45]);
-      pivot.add(s1, s2, tip);
+      const midPivot = new THREE.Group();
+      midPivot.position.set(0, -0.06, -0.56);
+      const s2 = this.makeMesh(new THREE.CapsuleGeometry(0.065, 0.44, 4, 7), mainMat, [0, -0.02, -0.22], [Math.PI / 2 + 0.12, 0, 0]);
+      const tip = this.makeMesh(new THREE.SphereGeometry(0.11, 7, 6), accentMat, [0, 0.03, -0.58], [0, 0, 0], [0.95, 0.95, 1.45]);
+      midPivot.add(s2, tip);
+      pivot.add(s1, midPivot);
       tailSocket.add(pivot);
       handles.swayTails.push(pivot);
-      tailSegments.push(s1, s2, tip);
+      handles.tailMidPivots.push(midPivot);
+      tailSegments.push(s1, midPivot);
     } else {
       // Heavy brute dorsal bone/stone/ice spine ridge along back!
       const spineGroup = new THREE.Group();
@@ -1819,7 +1831,10 @@ export class ChimeraRigBuilder {
     return [buildWing(-1), buildWing(1)];
   }
 
-  private attachScorpionTail(socket: THREE.Group, hasTurtleShell: boolean): THREE.Group {
+  private attachScorpionTail(
+    socket: THREE.Group,
+    hasTurtleShell: boolean,
+  ): { pivot: THREE.Group; midPivot: THREE.Group } {
     const pivot = new THREE.Group();
     pivot.position.set(0, 0.04, hasTurtleShell ? -0.24 : -0.04);
 
@@ -1828,17 +1843,23 @@ export class ChimeraRigBuilder {
     const accentOrange = this.createMat(0xe6882e, { surface: 'chitin', roughness: 0.32, metalness: 0.15 });
     const venomGlow = this.createMat(0x84ff3d, { emissive: 0x65f527, emissiveIntensity: 0.95, roughness: 0.2 });
 
-    // Segmented sequential pieces so progressive morph extends segment-by-segment from base to venomous stinger!
+    const midPivot = new THREE.Group();
+    midPivot.position.set(0, 0.84, -0.38);
+    midPivot.add(
+      this.makeMesh(new THREE.CapsuleGeometry(0.098, 0.36, 4, 7), chitinMain, [0, 0.22, 0.02], [0.35, 0, 0]),
+      this.makeMesh(new THREE.CapsuleGeometry(0.092, 0.34, 4, 7), accentOrange, [0, 0.54, 0.28], [0.95, 0, 0]),
+      this.makeMesh(new THREE.SphereGeometry(0.14, 8, 6), accentOrange, [0, 0.7, 0.64], [0, 0, 0], [0.95, 0.95, 1.18]),
+      this.makeMesh(new THREE.ConeGeometry(0.068, 0.34, 6), venomGlow, [0, 0.64, 0.88], [Math.PI / 2 + 0.35, 0, 0]),
+    );
+
+    // Segmented sequential pieces with midPivot so tail curls smoothly inward during 360° dodge-roll!
     pivot.add(
       this.makeMesh(new THREE.CapsuleGeometry(0.11, 0.32, 4, 7), chitinMain, [0, 0.2, -0.18], [-0.72, 0, 0]),
       this.makeMesh(new THREE.CapsuleGeometry(0.105, 0.36, 4, 7), chitinDark, [0, 0.62, -0.4], [-0.25, 0, 0]),
-      this.makeMesh(new THREE.CapsuleGeometry(0.098, 0.36, 4, 7), chitinMain, [0, 1.06, -0.36], [0.35, 0, 0]),
-      this.makeMesh(new THREE.CapsuleGeometry(0.092, 0.34, 4, 7), accentOrange, [0, 1.38, -0.1], [0.95, 0, 0]),
-      this.makeMesh(new THREE.SphereGeometry(0.14, 8, 6), accentOrange, [0, 1.54, 0.26], [0, 0, 0], [0.95, 0.95, 1.18]),
-      this.makeMesh(new THREE.ConeGeometry(0.068, 0.34, 6), venomGlow, [0, 1.48, 0.5], [Math.PI / 2 + 0.35, 0, 0]),
+      midPivot,
     );
     socket.add(pivot);
-    return pivot;
+    return { pivot, midPivot };
   }
 
   private buildPrimaryLowTail(
@@ -1846,36 +1867,49 @@ export class ChimeraRigBuilder {
     primaryId: AnimalId,
     hasScorpion: boolean,
     secondaryTailIds: readonly AnimalId[],
-  ): THREE.Group {
+  ): { pivot: THREE.Group; midPivot: THREE.Group } {
     const pivot = new THREE.Group();
     pivot.position.set(0, hasScorpion ? -0.18 : -0.06, hasScorpion ? -0.14 : -0.06);
+    const midPivot = new THREE.Group();
 
     if (primaryId === 'crocodile') {
       const olive = this.createMat(0x3b5c36, { surface: 'scales', roughness: 0.46, bumpScale: 0.14 });
       const ridge = this.createMat(0x243b22, { surface: 'scales', roughness: 0.52, bumpScale: 0.14 });
+      midPivot.position.set(0, -0.06, -0.62);
+      midPivot.add(
+        this.makeMesh(new THREE.ConeGeometry(0.135, 1.22, 7), ridge, [0, -0.03, -0.6], [-Math.PI / 2, 0, 0]),
+        this.makeMesh(new THREE.ConeGeometry(0.052, 0.14, 6), ridge, [0, 0.12, -0.22]),
+      );
       pivot.add(
         this.makeMesh(new THREE.CapsuleGeometry(0.145, 0.52, 4, 8), olive, [0, -0.04, -0.34], [Math.PI / 2, 0, 0], [1.1, 1.0, 0.72]),
         this.makeMesh(new THREE.ConeGeometry(0.06, 0.16, 6), ridge, [0, 0.12, -0.38]),
-        this.makeMesh(new THREE.ConeGeometry(0.135, 1.22, 7), ridge, [0, -0.09, -1.22], [-Math.PI / 2, 0, 0]),
-        this.makeMesh(new THREE.ConeGeometry(0.052, 0.14, 6), ridge, [0, 0.06, -0.84]),
+        midPivot,
       );
     } else if (primaryId === 'komodo') {
       const scale = this.createMat(0x5d5743, { surface: 'scales', roughness: 0.5, bumpScale: 0.15 });
       const crest = this.createMat(0xd97706, { roughness: 0.45 });
+      midPivot.position.set(0, -0.06, -0.6);
+      midPivot.add(
+        this.makeMesh(new THREE.ConeGeometry(0.145, 1.06, 7), scale, [0, -0.04, -0.54], [-Math.PI / 2 + 0.06, 0, 0]),
+        this.makeMesh(new THREE.ConeGeometry(0.052, 0.15, 6), crest, [0, 0.12, -0.18]),
+      );
       pivot.add(
         this.makeMesh(new THREE.CapsuleGeometry(0.14, 0.54, 4, 8), scale, [0, -0.04, -0.34], [Math.PI / 2, 0, 0], [1.05, 1.0, 0.82]),
         this.makeMesh(new THREE.ConeGeometry(0.06, 0.18, 6), crest, [0, 0.13, -0.34]),
-        this.makeMesh(new THREE.ConeGeometry(0.145, 1.06, 7), scale, [0, -0.1, -1.14], [-Math.PI / 2 + 0.06, 0, 0]),
-        this.makeMesh(new THREE.ConeGeometry(0.052, 0.15, 6), crest, [0, 0.06, -0.78]),
+        midPivot,
       );
     } else if (primaryId === 'cobra') {
       const scaleGreen = this.createMat(0x265c3a, { surface: 'scales', roughness: 0.4, bumpScale: 0.14 });
       const stripeNeon = this.createMat(0x84cc16, { emissive: 0x65a30d, emissiveIntensity: 0.35, roughness: 0.35 });
+      midPivot.position.set(0, -0.13, -0.6);
+      midPivot.add(
+        this.makeMesh(new THREE.CapsuleGeometry(0.09, 0.5, 4, 7), scaleGreen, [-0.04, -0.04, -0.28], [Math.PI / 2 + 0.1, -0.18, 0]),
+        this.makeMesh(new THREE.ConeGeometry(0.085, 0.52, 6), scaleGreen, [0.03, -0.1, -0.88], [-Math.PI / 2, 0.12, 0]),
+      );
       pivot.add(
         this.makeMesh(new THREE.CapsuleGeometry(0.105, 0.44, 4, 7), scaleGreen, [0.04, -0.06, -0.32], [Math.PI / 2 + 0.12, 0.15, 0]),
         this.makeMesh(new THREE.TorusGeometry(0.108, 0.02, 5, 10), stripeNeon, [0.04, -0.12, -0.56], [0, 0.2, 0], [1, 1, 1], false),
-        this.makeMesh(new THREE.CapsuleGeometry(0.09, 0.5, 4, 7), scaleGreen, [-0.04, -0.17, -0.88], [Math.PI / 2 + 0.1, -0.18, 0]),
-        this.makeMesh(new THREE.ConeGeometry(0.085, 0.52, 6), scaleGreen, [0.03, -0.23, -1.48], [-Math.PI / 2, 0.12, 0]),
+        midPivot,
       );
     } else {
       const frosty = primaryId === 'arctic_fox';
@@ -1886,9 +1920,13 @@ export class ChimeraRigBuilder {
         emissive: frosty ? 0x0284c7 : 0x000000,
         emissiveIntensity: frosty ? 0.25 : 0,
       });
+      midPivot.position.set(0, 0.03, -0.56);
+      midPivot.add(
+        this.makeMesh(new THREE.ConeGeometry(0.16, 0.44, 7), tip, [0, 0.01, -0.24], [-Math.PI / 2 + 0.1, 0, 0]),
+      );
       pivot.add(
         this.makeMesh(new THREE.SphereGeometry(0.21, 8, 7), fur, [0, 0.02, -0.34], [0.1, 0, 0], [0.95, 0.9, 1.72]),
-        this.makeMesh(new THREE.ConeGeometry(0.16, 0.44, 7), tip, [0, 0.04, -0.8], [-Math.PI / 2 + 0.1, 0, 0]),
+        midPivot,
       );
     }
 
@@ -1898,18 +1936,16 @@ export class ChimeraRigBuilder {
         pivot.add(this.makeMesh(new THREE.TorusGeometry(0.125, 0.022, 5, 10), neon, [0, -0.05, -0.55], [0, 0, 0], [1, 1, 1], false));
       } else if (sec === 'arctic_fox') {
         const frost = this.createMat(0x7dd3fc, { emissive: 0x0284c7, emissiveIntensity: 0.4, roughness: 0.28 });
-        pivot.add(this.makeMesh(new THREE.ConeGeometry(0.11, 0.32, 6), frost, [0, -0.06, -1.15], [-Math.PI / 2, 0, 0]));
+        midPivot.add(this.makeMesh(new THREE.ConeGeometry(0.11, 0.32, 6), frost, [0, 0, -0.55], [-Math.PI / 2, 0, 0]));
       } else if (sec === 'crocodile' || sec === 'komodo') {
         const fin = this.createMat(sec === 'komodo' ? 0xd97706 : 0x243b22, { surface: 'scales', roughness: 0.5 });
-        pivot.add(
-          this.makeMesh(new THREE.ConeGeometry(0.055, 0.18, 5), fin, [0, 0.14, -0.45]),
-          this.makeMesh(new THREE.ConeGeometry(0.045, 0.15, 5), fin, [0, 0.1, -0.82]),
-        );
+        pivot.add(this.makeMesh(new THREE.ConeGeometry(0.055, 0.18, 5), fin, [0, 0.14, -0.45]));
+        midPivot.add(this.makeMesh(new THREE.ConeGeometry(0.045, 0.15, 5), fin, [0, 0.16, -0.2]));
       }
     }
 
     socket.add(pivot);
-    return pivot;
+    return { pivot, midPivot };
   }
 }
 
