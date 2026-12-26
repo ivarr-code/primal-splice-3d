@@ -168,6 +168,9 @@ export class EntityManager {
 
   private respawnCheckTimer = 0;
   private frameCounter = 0;
+  // Pre-allocated zero-GC scratch arrays for Android max-4 nearest shadow casters
+  private readonly nearestShadowIdx = new Int32Array(4);
+  private readonly nearestShadowDist = new Float32Array(4);
 
   constructor(
     scene: THREE.Scene,
@@ -701,21 +704,65 @@ export class EntityManager {
     cameraQuat: THREE.Quaternion,
     allowAnimalShadows = true,
     isMobile = false,
+    isAndroid = false,
   ): void {
     this.frameCounter = (this.frameCounter + 1) & 0x3fffffff;
+
+    // On Android, strictly cap dynamic castShadow to at most the 4 nearest animals/Bosses within 20u (zero GC!)
+    if (isAndroid && allowAnimalShadows) {
+      for (let k = 0; k < 4; k++) {
+        this.nearestShadowIdx[k] = -1;
+        this.nearestShadowDist[k] = 20;
+      }
+      for (let i = 0; i < this.animals.length; i++) {
+        const a = this.animals[i];
+        const d = Math.hypot(a.position.x - playerPos.x, a.position.z - playerPos.z);
+        if (d >= 20) continue;
+        // Find worst slot among the 4 slots
+        let worstSlot = 0;
+        let worstDist = this.nearestShadowDist[0];
+        for (let k = 1; k < 4; k++) {
+          if (this.nearestShadowDist[k] > worstDist) {
+            worstDist = this.nearestShadowDist[k];
+            worstSlot = k;
+          }
+        }
+        if (d < worstDist) {
+          this.nearestShadowDist[worstSlot] = d;
+          this.nearestShadowIdx[worstSlot] = i;
+        }
+      }
+    }
 
     // 1. Update animal & active Rival visual poses with distance culling & 3-tier LOD
     for (let i = 0; i < this.animals.length; i++) {
       const a = this.animals[i];
       const dist = Math.hypot(a.position.x - playerPos.x, a.position.z - playerPos.z);
-      a.updateVisuals(dt, cameraQuat, dist, allowAnimalShadows, isMobile, this.frameCounter);
+      let shadowGranted = true;
+      if (isAndroid && allowAnimalShadows) {
+        shadowGranted =
+          i === this.nearestShadowIdx[0] ||
+          i === this.nearestShadowIdx[1] ||
+          i === this.nearestShadowIdx[2] ||
+          i === this.nearestShadowIdx[3];
+      }
+      a.updateVisuals(
+        dt,
+        cameraQuat,
+        dist,
+        allowAnimalShadows,
+        isMobile,
+        this.frameCounter,
+        isAndroid,
+        shadowGranted,
+      );
     }
     if (this.activeRival && this.activeRival.alive) {
       this.activeRival.updateVisuals(dt);
     }
 
     // 2. Update DNA Orbs (distance-culled for regular orbs) and prune expired ones
-    const orbCullDistSq = isMobile ? 95 * 95 : 135 * 135;
+    const orbCullDistSq = isAndroid ? 65 * 65 : isMobile ? 95 * 95 : 135 * 135;
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const orb = this.orbs[i];
       orb.update(dt);

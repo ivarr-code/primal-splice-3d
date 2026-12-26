@@ -315,9 +315,9 @@ export class Animal {
 
   /**
    * Distance-culled, 3-tier LOD visual update:
-   * - Beyond 85u (mobile) / 120u (desktop): hidden (mesh.visible = false), zero GPU cost
-   * - 45..85u: castShadow = false, joint animation throttled to every 3rd frame
-   * - < 45u: full per-frame animation + dynamic shadows (when enabled)
+   * - Beyond 60u (Android) / 85u (iOS) / 120u (Desktop): hidden (mesh.visible = false), zero GPU cost
+   * - Mid-range (28..60u Android, 45..85u iOS/Desktop): castShadow = false, joint animation every 3rd frame
+   * - Close range (< 28u Android, < 45u iOS/Desktop): full per-frame animation + dynamic shadows (budgeted on Android)
    */
   updateVisuals(
     dt: number,
@@ -326,9 +326,21 @@ export class Animal {
     allowShadows = true,
     isMobile = false,
     frameCounter = 0,
+    isAndroid = false,
+    shadowBudgetGranted = true,
   ): void {
     // 1. Distance visibility culling (Bosses stay visible slightly farther as landmarks)
-    const visCullDist = this.data.isBoss ? (isMobile ? 115 : 145) : isMobile ? 85 : 120;
+    const visCullDist = this.data.isBoss
+      ? isAndroid
+        ? 95
+        : isMobile
+          ? 115
+          : 145
+      : isAndroid
+        ? 60
+        : isMobile
+          ? 85
+          : 120;
     if (distToPlayer > visCullDist) {
       if (this.mesh.visible) {
         this.mesh.visible = false;
@@ -343,8 +355,9 @@ export class Animal {
     this.mesh.position.copy(this.position);
     this.mesh.rotation.y = this.facingYaw;
 
-    // 2. Shadow culling (only within 45u and when shadows are enabled)
-    const wantShadow = allowShadows && distToPlayer < 45;
+    // 2. Shadow culling (Android: strictly max 4 nearest within 20u; iOS/Desktop: within 45u)
+    const shadowDist = isAndroid ? 20 : 45;
+    const wantShadow = allowShadows && shadowBudgetGranted && distToPlayer < shadowDist;
     if (wantShadow !== this.currentCastShadow) {
       this.currentCastShadow = wantShadow;
       const meshes = this.rig.meshes;
@@ -393,8 +406,11 @@ export class Animal {
       this.animPhase += dt * (2.6 + speedNorm * 8.5);
     }
 
+    const fullAnimDist = isAndroid ? 28 : 45;
+    const midAnimDist = isAndroid ? 60 : 85;
     const shouldAnimateJoints =
-      distToPlayer < 45 || (distToPlayer <= 85 && (frameCounter + this.uid) % 3 === 0);
+      distToPlayer < fullAnimDist ||
+      (distToPlayer <= midAnimDist && (frameCounter + this.uid) % 3 === 0);
 
     if (shouldAnimateJoints) {
       const lungeProgress =

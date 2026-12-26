@@ -55,7 +55,7 @@ const AUTO_SAVE_INTERVAL_SEC = 15;
  */
 export class GameEngine {
   readonly events = new EventBus();
-  readonly assets = new AssetFactory();
+  readonly assets: AssetFactory;
   readonly collisions = new CollisionRegistry(8);
   readonly scene = new THREE.Scene();
 
@@ -92,6 +92,7 @@ export class GameEngine {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
   private readonly isMobileDevice: boolean;
+  private readonly isAndroidDevice: boolean;
   private readonly sunOffset = new THREE.Vector3(38, 60, 30);
   private readonly tmpWaterSunDir = new THREE.Vector3();
   private readonly tmpWaterSunCol = new THREE.Color();
@@ -102,7 +103,14 @@ export class GameEngine {
   private readonly shadowUp = new THREE.Vector3();
   private readonly shadowSnappedTarget = new THREE.Vector3();
   private shadowMapResolution = 1024;
-  private readonly shadowFrustumExtent: number;
+  private shadowFrustumExtent: number;
+  private allowAnimalShadows = true;
+  // Adaptive Dynamic Resolution Scaler state (Mobile safety net: steps down if FPS < 38 for 2.5s)
+  private smoothedFps = 60;
+  private lowFpsAccum = 0;
+  private highFpsAccum = 0;
+  private adaptiveTier: 0 | 1 | 2 = 0;
+  private currentAppliedDpr = 1.0;
   private readonly moveBuffer: MoveVector = { x: 0, z: 0 };
   private readonly cameraLookBuffer: CameraLookDelta = { yaw: 0, pitch: 0 };
 
@@ -167,13 +175,19 @@ export class GameEngine {
     this.scene.background = new THREE.Color(skyColor);
     this.scene.fog = new THREE.FogExp2(skyColor, 0.0028);
 
+    const urlParams = new URLSearchParams(window.location.search);
+    this.isAndroidDevice =
+      /Android/i.test(navigator.userAgent) || urlParams.get('testAndroid') === '1';
+    if (this.isAndroidDevice) {
+      document.body.classList.add('is-android');
+    }
     this.isMobileDevice =
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      this.isAndroidDevice ||
+      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
       window.matchMedia('(pointer: coarse)').matches;
-    this.shadowFrustumExtent = this.isMobileDevice ? 36 : 52;
-    this.shadowMapResolution = this.isMobileDevice ? 1024 : 2048;
-    const urlParams = new URLSearchParams(window.location.search);
+    this.shadowFrustumExtent = this.isAndroidDevice ? 22 : this.isMobileDevice ? 36 : 52;
+    this.shadowMapResolution = this.isAndroidDevice ? 512 : this.isMobileDevice ? 1024 : 2048;
     this.perfDebugEnabled = urlParams.get('perf') === '1';
     this.testGhostEnabled = urlParams.get('testGhost') === '1';
     this.testBossEnabled = urlParams.get('testBoss') === '1';
@@ -196,23 +210,38 @@ export class GameEngine {
           .slice(0, 6)
       : [];
 
-    // Optimized PBR renderer: disable heavy MSAA on mobile GPUs for steady 60 FPS on iOS & Android
+    // Load saved settings BEFORE building PBR/shader assets so Android skips heavy shader hooks upfront!
+    this.saveManager = new SaveManager(this.events);
+    this.playerName = this.saveManager.getPlayerName();
+    this.currentSettings = this.saveManager.loadSettings();
+    TextureFactory.getInstance().setAndroidProfile(
+      this.isAndroidDevice,
+      this.currentSettings.graphicsMode,
+    );
+    this.assets = new AssetFactory();
+
+    // Optimized PBR renderer: disable heavy MSAA on mobile/Android GPUs for steady 60 FPS
     this.renderer = new THREE.WebGLRenderer({
       canvas: targets.canvas,
-      antialias: !this.isMobileDevice,
+      antialias: !(this.isMobileDevice || this.isAndroidDevice),
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobileDevice ? 1.25 : 1.75));
+    const initDpr = this.getTargetDpr(this.currentSettings.graphicsMode);
+    this.currentAppliedDpr = initDpr;
+    this.renderer.setPixelRatio(initDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isAndroidDevice
+      ? THREE.BasicShadowMap
+      : THREE.PCFSoftShadowMap;
 
-    // Lightweight Procedural Sky Environment Map via PMREMGenerator for organic PBR specular reflections
+    // Lightweight Procedural Sky Environment Map via PMREMGenerator (disabled on Android Normal/Low)
     this.envRenderTarget = this.buildProceduralSkyEnvironment();
-    this.scene.environment = this.envRenderTarget.texture;
+    const useEnvMap = !this.isAndroidDevice || this.currentSettings.graphicsMode === 'high';
+    this.scene.environment = useEnvMap ? this.envRenderTarget.texture : null;
     this.scene.environmentIntensity = 0.45;
 
     // Hemisphere + shadow-casting DirectionalLight (driven dynamically by DayNightSystem)
@@ -234,16 +263,13 @@ export class GameEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Phase 4, 6 & 7 Core Services (Audio, Save, Settings, Codex, Leaderboard, DayNight, Pooled VFX)
+    // Phase 4, 6 & 7 Core Services (Audio, Codex, Leaderboard, DayNight, Pooled VFX)
     this.audio = new AudioSystem(this.events);
-    this.saveManager = new SaveManager(this.events);
     this.codex = new CodexManager(this.events);
     this.dailyChallenge = new DailyChallengeManager();
     this.leaderboard = new LeaderboardService();
     // Pre-fetch Top 25 Ghost Rival pool once at startup (cached in memory, automatic local fallback)
     void this.leaderboard.fetchGhostRivalPool();
-    this.playerName = this.saveManager.getPlayerName();
-    this.currentSettings = this.saveManager.loadSettings();
 
     this.dayNight = new DayNightSystem(this.scene, this.sunLight, this.hemiLight, this.events);
     this.vfx = new VfxSystem(this.scene);
@@ -514,6 +540,8 @@ export class GameEngine {
     // Begin in live Start Menu state over the orbiting 3D island
     this.cameraRig.updateMenuOrbit(0);
     this.updateShadowCameraFollow();
+    // Pre-compile all active WebGL shaders once upfront to eliminate first-turn stutter on Android!
+    this.renderer.compile(this.scene, this.cameraRig.camera);
     this.enterStartMenu();
 
     this.onResizeBound = this.handleResize.bind(this);
@@ -661,41 +689,113 @@ export class GameEngine {
 
   private getTargetDpr(mode: GraphicsMode): number {
     const rawDpr = window.devicePixelRatio || 1;
-    if (mode === 'high') {
-      return Math.min(rawDpr, this.isMobileDevice ? 1.5 : 1.75);
+    let base: number;
+    if (this.isAndroidDevice) {
+      // Android GPU-friendly DPR caps (Desktop & iOS remain untouched!)
+      base =
+        mode === 'high'
+          ? Math.min(rawDpr, 1.15)
+          : mode === 'normal'
+            ? Math.min(rawDpr, 0.95)
+            : Math.min(rawDpr, 0.75);
+    } else if (mode === 'high') {
+      base = Math.min(rawDpr, this.isMobileDevice ? 1.5 : 1.75);
+    } else if (mode === 'normal') {
+      base = Math.min(rawDpr, this.isMobileDevice ? 1.25 : 1.5);
+    } else {
+      base = 1.0;
     }
-    if (mode === 'normal') {
-      return Math.min(rawDpr, this.isMobileDevice ? 1.25 : 1.5);
+
+    if (this.isMobileDevice || this.isAndroidDevice) {
+      if (this.adaptiveTier === 1) return Math.min(base, 0.85);
+      if (this.adaptiveTier >= 2) return Math.min(base, 0.72);
     }
-    return 1.0;
+    return base;
   }
 
   private applySettings(settings: GameSettings): void {
-    const mode = settings.graphicsMode;
-    const isLow = mode === 'low';
+    this.adaptiveTier = 0;
+    this.lowFpsAccum = 0;
+    this.highFpsAccum = 0;
     this.input.setCameraSensitivity(settings.cameraSensitivity);
     this.cameraRig.setShakeEnabled(settings.cameraShake);
-    this.vfx.setLowGraphics(isLow);
-    this.weather.setGraphicsMode(mode);
-    this.dayNight.setGraphicsMode(mode);
-    this.foliage.setGraphicsMode(mode);
     this.mutationCutscene.setMode(settings.cutsceneMode);
     this.audio.setVolumes(settings.bgmVolume, settings.sfxVolume, settings.voiceVolume);
+    this.applyRenderProfile();
+  }
 
-    // Update procedural PBR texture bump maps & anisotropy live with zero reload
-    TextureFactory.getInstance().setGraphicsMode(mode);
+  /** Applies active GraphicsMode + Android-specific shader/shadow profile + Adaptive Scaler tier cleanly. */
+  private applyRenderProfile(): void {
+    const mode = this.currentSettings.graphicsMode;
+    const isLow = mode === 'low';
+    const isAndroid = this.isAndroidDevice;
+    const isSimplifiedAndroid = isAndroid && mode !== 'high';
+    const tier = this.adaptiveTier;
 
-    // Modulate procedural PMREM environment intensity per graphics tier
+    this.vfx.setLowGraphics(isLow || tier >= 2);
+    this.weather.setGraphicsMode(
+      mode,
+      isAndroid,
+      tier >= 2 ? 32 : tier === 1 ? 48 : undefined,
+    );
+    this.dayNight.setGraphicsMode(mode);
+    this.foliage.setGraphicsMode(mode, isAndroid, tier >= 1);
+    this.world.setSimpleWater(isSimplifiedAndroid || isLow || tier >= 2);
+
+    // Update procedural PBR texture bump maps, rim shaders & anisotropy live with zero reload
+    TextureFactory.getInstance().setGraphicsMode(mode, isAndroid || tier >= 2);
+
+    // Disable PMREM scene.environment on Android Normal/Low (or adaptive tier 2) and compensate with brighter HemisphereLight
+    const disableEnv = isSimplifiedAndroid || tier >= 2;
+    this.scene.environment = disableEnv ? null : this.envRenderTarget.texture;
+    this.dayNight.setNoEnvCompensation(disableEnv);
     const envScale = mode === 'high' ? 1.0 : mode === 'normal' ? 0.68 : 0.35;
     this.dayNight.setEnvironmentScale(envScale);
 
-    this.renderer.setPixelRatio(this.getTargetDpr(mode));
+    const nextDpr = this.getTargetDpr(mode);
+    this.currentAppliedDpr = nextDpr;
+    this.renderer.setPixelRatio(nextDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-    // 3-tier PCFSoftShadowMap: 2048 (Tinggi) / 1024 (Normal) / 512 (Hemat)
-    const targetShadowRes = mode === 'high' ? 2048 : mode === 'normal' ? 1024 : 512;
-    this.sunLight.castShadow = true;
-    this.renderer.shadowMap.enabled = true;
+    // Shadow configuration:
+    // - Low preset ("Hemat") or adaptive tier 2: shadows off (Contact Shadows remain!)
+    // - Android Normal: BasicShadowMap 512x512, tight +-22u frustum
+    // - Android High: BasicShadowMap 1024x1024, +-28u frustum
+    // - Desktop & iOS Normal/High: PCFSoftShadowMap 2048 / 1024 (unchanged!)
+    const disableShadows = isLow || tier >= 2;
+    const targetShadowType = isAndroid ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    const targetShadowRes = isAndroid
+      ? mode === 'high'
+        ? 1024
+        : 512
+      : mode === 'high'
+        ? 2048
+        : mode === 'normal'
+          ? 1024
+          : 512;
+    const targetFrustum = isAndroid
+      ? mode === 'high'
+        ? 28
+        : 22
+      : this.isMobileDevice
+        ? 36
+        : 52;
+
+    this.sunLight.castShadow = !disableShadows;
+    this.renderer.shadowMap.enabled = !disableShadows;
+    this.allowAnimalShadows = !disableShadows && !isLow;
+
+    if (this.renderer.shadowMap.type !== targetShadowType) {
+      this.renderer.shadowMap.type = targetShadowType;
+    }
+    if (this.shadowFrustumExtent !== targetFrustum) {
+      this.shadowFrustumExtent = targetFrustum;
+      this.sunLight.shadow.camera.left = -targetFrustum;
+      this.sunLight.shadow.camera.right = targetFrustum;
+      this.sunLight.shadow.camera.top = targetFrustum;
+      this.sunLight.shadow.camera.bottom = -targetFrustum;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
     if (this.shadowMapResolution !== targetShadowRes) {
       this.shadowMapResolution = targetShadowRes;
       this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
@@ -705,6 +805,46 @@ export class GameEngine {
       }
     }
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** Mobile-only Adaptive Dynamic Resolution Scaler with hysteresis (zero GC allocations). */
+  private updateAdaptiveResolution(rawDt: number): void {
+    if (!(this.isMobileDevice || this.isAndroidDevice)) return;
+    if (
+      this.mode !== 'playing' ||
+      this.player.isDead ||
+      this.orientationPaused ||
+      this.mutations.isPurgeModalOpen() ||
+      this.mutationCutscene.isActive()
+    ) {
+      return;
+    }
+    if (rawDt <= 0.001 || rawDt > 0.25) return;
+
+    const instFps = Math.max(5, Math.min(120, 1 / rawDt));
+    const emaAlpha = 1 - Math.exp(-2.8 * rawDt);
+    this.smoothedFps += (instFps - this.smoothedFps) * emaAlpha;
+
+    if (this.smoothedFps < 38) {
+      this.lowFpsAccum += rawDt;
+      this.highFpsAccum = 0;
+      if (this.lowFpsAccum >= 2.5 && this.adaptiveTier < 2) {
+        this.adaptiveTier = (this.adaptiveTier + 1) as 0 | 1 | 2;
+        this.lowFpsAccum = 0;
+        this.applyRenderProfile();
+      }
+    } else if (this.smoothedFps > 56 && this.adaptiveTier > 0) {
+      this.highFpsAccum += rawDt;
+      this.lowFpsAccum = 0;
+      if (this.highFpsAccum >= 6.0) {
+        this.adaptiveTier = (this.adaptiveTier - 1) as 0 | 1 | 2;
+        this.highFpsAccum = 0;
+        this.applyRenderProfile();
+      }
+    } else {
+      this.lowFpsAccum = Math.max(0, this.lowFpsAccum - rawDt * 0.5);
+      this.highFpsAccum = Math.max(0, this.highFpsAccum - rawDt * 0.5);
+    }
   }
 
   private openSettingsModal(fromRankModal: boolean): void {
@@ -1244,44 +1384,21 @@ export class GameEngine {
         dt,
         this.player.position,
         this.cameraRig.camera.quaternion,
-        this.currentSettings.graphicsMode !== 'low',
+        this.allowAnimalShadows,
         this.isMobileDevice,
+        this.isAndroidDevice,
       );
       this.cameraRig.updateMenuOrbit(dt);
       this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
-    if (this.perfDebugEnabled) {
-      this.perfFpsFrames++;
-      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
-      if (this.perfLogAccum >= 2.0) {
-        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
-        const info = this.renderer.info.render;
-        console.info(
-          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
-        );
-        this.perfLogAccum = 0;
-        this.perfFpsFrames = 0;
-      }
-    }
+      this.recordPerfTelemetry(rawDt > 0 ? rawDt : dt);
       return;
     }
 
     if (this.mode === 'paused' || this.mode === 'victory' || this.orientationPaused) {
       // Freeze gameplay cleanly while paused, on Victory Modal, or while Portrait Rotate Overlay is active
       this.renderer.render(this.scene, this.cameraRig.camera);
-    if (this.perfDebugEnabled) {
-      this.perfFpsFrames++;
-      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
-      if (this.perfLogAccum >= 2.0) {
-        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
-        const info = this.renderer.info.render;
-        console.info(
-          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
-        );
-        this.perfLogAccum = 0;
-        this.perfFpsFrames = 0;
-      }
-    }
+      this.recordPerfTelemetry(rawDt > 0 ? rawDt : dt);
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
     }
@@ -1327,19 +1444,7 @@ export class GameEngine {
       this.entities.updateParticlesOnly(dt);
       this.updateShadowCameraFollow();
       this.renderer.render(this.scene, this.cameraRig.camera);
-    if (this.perfDebugEnabled) {
-      this.perfFpsFrames++;
-      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
-      if (this.perfLogAccum >= 2.0) {
-        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
-        const info = this.renderer.info.render;
-        console.info(
-          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
-        );
-        this.perfLogAccum = 0;
-        this.perfFpsFrames = 0;
-      }
-    }
+      this.recordPerfTelemetry(rawDt > 0 ? rawDt : dt);
       this.hud.updateFps(rawDt > 0 ? rawDt : dt);
       return;
     }
@@ -1458,6 +1563,17 @@ export class GameEngine {
       const coldMult = this.dailyChallenge.hasModifier('deep_freeze') ? 1.8 : 1.0;
       this.player.updateColdGauge(simDt, isNight, this.weather.isStorm(), coldMult);
       this.player.update(simDt, this.moveBuffer, cameraYaw);
+      if (this.player.consumeDodgeLandDust()) {
+        const landCol = this.player.waterDepth > 0.15 ? 0xbae6fd : 0xd6d3d1;
+        this.vfx.spawnDustRing(
+          this.player.position.x,
+          this.player.position.y,
+          this.player.position.z,
+          1.2,
+          landCol,
+          this.isAndroidDevice ? 6 : 9,
+        );
+      }
       if (this.mode === 'playing' && !this.player.isDead) {
         this.tutorial.update(
           simDt,
@@ -1495,8 +1611,9 @@ export class GameEngine {
         simDt,
         this.player.position,
         this.cameraRig.camera.quaternion,
-        this.currentSettings.graphicsMode !== 'low',
+        this.allowAnimalShadows,
         this.isMobileDevice,
+        this.isAndroidDevice,
       );
       this.vfx.update(
         simDt,
@@ -1536,19 +1653,8 @@ export class GameEngine {
     this.updateShadowCameraFollow();
 
     this.renderer.render(this.scene, this.cameraRig.camera);
-    if (this.perfDebugEnabled) {
-      this.perfFpsFrames++;
-      this.perfLogAccum += rawDt > 0 ? rawDt : dt;
-      if (this.perfLogAccum >= 2.0) {
-        const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
-        const info = this.renderer.info.render;
-        console.info(
-          `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length}`,
-        );
-        this.perfLogAccum = 0;
-        this.perfFpsFrames = 0;
-      }
-    }
+    this.updateAdaptiveResolution(rawDt > 0 ? rawDt : dt);
+    this.recordPerfTelemetry(rawDt > 0 ? rawDt : dt);
     this.hud.updateFloatingTexts(simDt, this.cameraRig.camera, window.innerWidth, window.innerHeight);
     this.touchControls.updateDodgeState(
       this.player.dodgeCooldownRemaining,
@@ -1688,10 +1794,27 @@ export class GameEngine {
     this.player.setCutscenePose('showcase', 1);
   }
 
+  private recordPerfTelemetry(frameDt: number): void {
+    if (!this.perfDebugEnabled) return;
+    this.perfFpsFrames++;
+    this.perfLogAccum += frameDt;
+    if (this.perfLogAccum >= 2.0) {
+      const fps = Math.round(this.perfFpsFrames / this.perfLogAccum);
+      const info = this.renderer.info.render;
+      console.info(
+        `[PERF] calls=${info.calls} triangles=${info.triangles} geometries=${this.renderer.info.memory.geometries} textures=${this.renderer.info.memory.textures} fps=${fps} animals=${this.entities.getAnimals().length} android=${this.isAndroidDevice ? 1 : 0} dpr=${this.currentAppliedDpr.toFixed(2)} adaptive=${this.adaptiveTier}`,
+      );
+      this.perfLogAccum = 0;
+      this.perfFpsFrames = 0;
+    }
+  }
+
   private handleResize(): void {
     const width = window.innerWidth;
     const height = window.innerHeight;
-    this.renderer.setPixelRatio(this.getTargetDpr(this.currentSettings.graphicsMode));
+    const nextDpr = this.getTargetDpr(this.currentSettings.graphicsMode);
+    this.currentAppliedDpr = nextDpr;
+    this.renderer.setPixelRatio(nextDpr);
     this.renderer.setSize(width, height, false);
     this.cameraRig.resize(width, height);
   }

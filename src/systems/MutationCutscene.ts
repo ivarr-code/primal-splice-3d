@@ -164,6 +164,7 @@ export class MutationCutscene {
     }
 
     this.active = true;
+    this.player.cancelDodgeAndResetPose();
     this.timings = this.mode === 'fast' ? TIMINGS_FAST : TIMINGS_FULL;
     this.elapsed = 0;
     this.currentReq = req;

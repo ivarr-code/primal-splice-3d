@@ -158,20 +158,25 @@ export class FoliageSystem {
     this.scene.add(this.mesh);
   }
 
-  setGraphicsMode(mode: GraphicsMode): void {
+  setGraphicsMode(mode: GraphicsMode, isAndroid = false, forceDisable = false): void {
     this.graphicsMode = mode;
-    if (mode === 'low') {
+    if (forceDisable || mode === 'low' || (isAndroid && mode !== 'high')) {
       this.mesh.visible = false;
       this.mesh.count = 0;
       return;
     }
     this.mesh.visible = true;
-    if (mode === 'high') {
+    if (isAndroid) {
+      // Android High (manual opt-in): strictly capped <= 180 tufts to protect Adreno/Mali fill-rate
+      this.maxTufts = 180;
+      this.activeRadius = 16;
+      this.cellSize = 1.9;
+    } else if (mode === 'high') {
       this.maxTufts = MAX_TUFTS_HIGH;
       this.activeRadius = 42;
       this.cellSize = 1.72;
     } else {
-      // Mobile Normal default: lush around player while staying ~650 tufts (tiny GPU cost!)
+      // Desktop / iOS Normal: lush around player while staying ~650 tufts
       this.maxTufts = MAX_TUFTS_NORMAL;
       this.activeRadius = 24;
       this.cellSize = 1.65;

@@ -52,6 +52,7 @@ interface WaterState {
   baseX: Float32Array;
   baseZ: Float32Array;
   normalTex: THREE.CanvasTexture;
+  rippleTex: THREE.CanvasTexture;
 }
 
 export interface RuinClusterDef {
@@ -98,6 +99,9 @@ export class WorldGenerator {
   private readonly disposableMaterials: THREE.Material[] = [];
   private oceanState: WaterState | null = null;
   private freshWaterState: WaterState | null = null;
+  private oceanMaterial: THREE.MeshStandardMaterial | null = null;
+  private freshWaterMaterial: THREE.MeshStandardMaterial | null = null;
+  private simpleWaterMode = false;
   private terrainMaterial: THREE.MeshStandardMaterial | null = null;
   private readonly campfireFlames: THREE.Mesh[] = [];
   private currentWetness = 0;
@@ -160,6 +164,25 @@ export class WorldGenerator {
     this.waterHorizonColorU.value.copy(horizonColor);
   }
 
+  /**
+   * Switches ocean & freshwater between full Fresnel + sun-glint shader (Desktop/iOS/Android High)
+   * and lightweight semi-transparent turquoise water (Android Normal/Low) without rebuilding meshes.
+   */
+  setSimpleWater(simple: boolean): void {
+    if (simple === this.simpleWaterMode) return;
+    this.simpleWaterMode = simple;
+    if (this.oceanMaterial) {
+      this.oceanMaterial.map = simple && this.oceanState ? this.oceanState.rippleTex : null;
+      this.configureWaterShader(this.oceanMaterial, false, simple);
+      this.oceanMaterial.needsUpdate = true;
+    }
+    if (this.freshWaterMaterial) {
+      this.freshWaterMaterial.map = simple && this.freshWaterState ? this.freshWaterState.rippleTex : null;
+      this.configureWaterShader(this.freshWaterMaterial, true, simple);
+      this.freshWaterMaterial.needsUpdate = true;
+    }
+  }
+
   update(dt: number, elapsed: number): void {
     this.waterTimeU.value = elapsed;
     // Animate warm snow-biome campfires with organic flickering glow
@@ -170,14 +193,22 @@ export class WorldGenerator {
       flame.rotation.y = elapsed * (1.8 + i * 0.35);
     }
 
-    // Smooth continuous UV scrolling on water normal maps every frame for shimmering river flow & ocean glints
+    // Smooth continuous UV scrolling on water ripple/normal maps every frame for shimmering river flow & ocean glints
     if (this.freshWaterState) {
-      this.freshWaterState.normalTex.offset.x = (elapsed * 0.055) % 1;
-      this.freshWaterState.normalTex.offset.y = (elapsed * 0.072) % 1;
+      const fx = (elapsed * 0.055) % 1;
+      const fy = (elapsed * 0.072) % 1;
+      this.freshWaterState.normalTex.offset.set(fx, fy);
+      if (this.simpleWaterMode) {
+        this.freshWaterState.rippleTex.offset.set(fx, fy);
+      }
     }
     if (this.oceanState) {
-      this.oceanState.normalTex.offset.x = (elapsed * 0.018) % 1;
-      this.oceanState.normalTex.offset.y = (-elapsed * 0.014) % 1;
+      const ox = (elapsed * 0.018) % 1;
+      const oy = (-elapsed * 0.014) % 1;
+      this.oceanState.normalTex.offset.set(ox, oy);
+      if (this.simpleWaterMode) {
+        this.oceanState.rippleTex.offset.set(ox, oy);
+      }
     }
 
     // Throttle vertex wave undulation to ~15 Hz (scrolling normal map already provides 60 FPS glints)
@@ -469,11 +500,13 @@ export class WorldGenerator {
 
     const texFactory = TextureFactory.getInstance();
     const oceanNormalTex = texFactory.createWaterNormalMap(1, 1);
+    const oceanRippleTex = texFactory.createWaterRippleMap(1, 1);
 
     const waterMat = this.applyFresnelWaterShader(
       texFactory.registerMaterial(
         new THREE.MeshStandardMaterial({
           color: 0x167fa6,
+          map: this.simpleWaterMode ? oceanRippleTex : null,
           flatShading: false,
           normalMap: oceanNormalTex,
           normalScale: new THREE.Vector2(0.58, 0.58),
@@ -490,6 +523,7 @@ export class WorldGenerator {
       ),
       false,
     );
+    this.oceanMaterial = waterMat;
 
     const waterMesh = new THREE.Mesh(waterGeom, waterMat);
     waterMesh.castShadow = false;
@@ -502,6 +536,7 @@ export class WorldGenerator {
       baseY,
       baseZ,
       normalTex: oceanNormalTex,
+      rippleTex: oceanRippleTex,
     };
 
     const seabedGeom = new THREE.CircleGeometry(1150, 48);
@@ -631,11 +666,13 @@ export class WorldGenerator {
 
     const texFactory = TextureFactory.getInstance();
     const freshNormalTex = texFactory.createWaterNormalMap(1, 1);
+    const freshRippleTex = texFactory.createWaterRippleMap(1, 1);
 
     const material = this.applyFresnelWaterShader(
       texFactory.registerMaterial(
         new THREE.MeshStandardMaterial({
           color: 0x22b5c7,
+          map: this.simpleWaterMode ? freshRippleTex : null,
           emissive: 0x0a3c48,
           emissiveIntensity: 0.14,
           flatShading: false,
@@ -655,6 +692,7 @@ export class WorldGenerator {
       ),
       true,
     );
+    this.freshWaterMaterial = material;
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = 'freshwater_lake_river';
@@ -662,7 +700,14 @@ export class WorldGenerator {
     mesh.receiveShadow = true;
     mesh.renderOrder = 2;
 
-    this.freshWaterState = { mesh, baseX, baseY, baseZ, normalTex: freshNormalTex };
+    this.freshWaterState = {
+      mesh,
+      baseX,
+      baseY,
+      baseZ,
+      normalTex: freshNormalTex,
+      rippleTex: freshRippleTex,
+    };
     this.disposableGeometries.push(geometry);
     this.disposableMaterials.push(material);
     return mesh;
@@ -1538,6 +1583,21 @@ export class WorldGenerator {
     mat: THREE.MeshStandardMaterial,
     isFresh: boolean,
   ): THREE.MeshStandardMaterial {
+    this.configureWaterShader(mat, isFresh, this.simpleWaterMode);
+    return mat;
+  }
+
+  private configureWaterShader(
+    mat: THREE.MeshStandardMaterial,
+    isFresh: boolean,
+    simple: boolean,
+  ): void {
+    if (simple) {
+      mat.customProgramCacheKey = () => (isFresh ? 'primal_water_fresh_simple_v1' : 'primal_water_ocean_simple_v1');
+      mat.onBeforeCompile = () => {};
+      return;
+    }
+
     const sunDirU = this.waterSunDirU;
     const sunColU = this.waterSunColorU;
     const horColU = this.waterHorizonColorU;
@@ -1591,7 +1651,6 @@ export class WorldGenerator {
           }`,
         );
     };
-    return mat;
   }
 
   private addInstancedBatch(

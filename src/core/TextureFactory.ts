@@ -124,10 +124,14 @@ export class TextureFactory {
 
   private readonly sets = new Map<PbrSurfaceKind, PbrTextureSet>();
   private waterNormalCanvas: HTMLCanvasElement | null = null;
+  private waterRippleCanvas: HTMLCanvasElement | null = null;
   private contactShadowTex: THREE.CanvasTexture | null = null;
   private readonly allTextures: THREE.CanvasTexture[] = [];
   private readonly registeredMaterials = new Map<THREE.MeshStandardMaterial, RegisteredMaterialEntry>();
+  private readonly rimMaterials = new Set<THREE.MeshStandardMaterial>();
   private graphicsMode: GraphicsMode = 'normal';
+  private isAndroidProfile = false;
+  private rimShaderActive = true;
 
   // Global shared Rim Lighting uniforms (updated once/frame by DayNightSystem — zero per-material loops!)
   readonly rimColorUniform = { value: new THREE.Color(0xfff1d6) };
@@ -146,6 +150,25 @@ export class TextureFactory {
 
   getGraphicsMode(): GraphicsMode {
     return this.graphicsMode;
+  }
+
+  /** Configures Android-specific shader/bump stripping BEFORE asset materials are built. */
+  setAndroidProfile(isAndroid: boolean, initialMode: GraphicsMode = this.graphicsMode): void {
+    this.isAndroidProfile = isAndroid;
+    this.graphicsMode = initialMode;
+    this.rimShaderActive = this.shouldEnableRimShader(initialMode, isAndroid);
+  }
+
+  private shouldEnableRimShader(mode: GraphicsMode, isAndroid: boolean): boolean {
+    if (mode === 'low') return false;
+    if (isAndroid && mode !== 'high') return false;
+    return true;
+  }
+
+  private shouldEnableBumpMaps(mode: GraphicsMode, isAndroid: boolean): boolean {
+    if (mode === 'low') return false;
+    if (isAndroid && mode !== 'high') return false;
+    return true;
   }
 
   getSurfaceSet(kind: PbrSurfaceKind): PbrTextureSet {
@@ -171,6 +194,25 @@ export class TextureFactory {
     tex.repeat.set(repeatX, repeatY);
     tex.colorSpace = THREE.NoColorSpace;
     tex.anisotropy = this.getTargetAnisotropy();
+    tex.needsUpdate = true;
+    this.allTextures.push(tex);
+    return tex;
+  }
+
+  /**
+   * Lightweight tileable diffuse ripple texture for Android Normal/Low simplified water
+   * (gives crisp scrolling water ripples with zero normal-map derivative or Fresnel shader cost!).
+   */
+  createWaterRippleMap(repeatX: number, repeatY: number): THREE.CanvasTexture {
+    if (!this.waterRippleCanvas) {
+      this.waterRippleCanvas = this.generateWaterRippleCanvas(128);
+    }
+    const tex = new THREE.CanvasTexture(this.waterRippleCanvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 1;
     tex.needsUpdate = true;
     this.allTextures.push(tex);
     return tex;
@@ -204,9 +246,21 @@ export class TextureFactory {
 
   /**
    * Injects lightweight Fresnel Rim Lighting into any creature MeshStandardMaterial
-   * using shared global uniforms (active on High/Normal, zeroed on Low — zero extra passes).
+   * using shared global uniforms. Automatically stripped on Android Normal/Low & any Low preset
+   * to keep fragment shaders lean on Adreno/Mali GPUs.
    */
   applyCreatureRimLighting(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    this.rimMaterials.add(mat);
+    this.applyRimCompileHook(mat, this.rimShaderActive);
+    return mat;
+  }
+
+  private applyRimCompileHook(mat: THREE.MeshStandardMaterial, enable: boolean): void {
+    if (!enable) {
+      mat.customProgramCacheKey = () => 'primal_creature_plain_v1';
+      mat.onBeforeCompile = () => {};
+      return;
+    }
     const rimColorU = this.rimColorUniform;
     const rimIntensityU = this.rimIntensityUniform;
     mat.customProgramCacheKey = () => 'primal_creature_rim_v1';
@@ -226,7 +280,6 @@ export class TextureFactory {
           }`,
         );
     };
-    return mat;
   }
 
   /** Syncs global creature rim light tint & strength with the live Sun/Moon cycle. */
@@ -261,10 +314,21 @@ export class TextureFactory {
   }
 
   /** Live-updates anisotropy, bumpMap toggles, and rim-lighting across all PBR materials. */
-  setGraphicsMode(mode: GraphicsMode): void {
+  setGraphicsMode(mode: GraphicsMode, isAndroid = this.isAndroidProfile): void {
     this.graphicsMode = mode;
-    this.rimBaseIntensity = mode === 'high' ? 0.42 : mode === 'normal' ? 0.3 : 0.0;
+    this.isAndroidProfile = isAndroid;
+    const enableRim = this.shouldEnableRimShader(mode, isAndroid);
+    this.rimBaseIntensity = enableRim ? (mode === 'high' ? 0.42 : 0.3) : 0.0;
     this.rimIntensityUniform.value = this.rimBaseIntensity * this.rimDayScale;
+
+    if (enableRim !== this.rimShaderActive) {
+      this.rimShaderActive = enableRim;
+      for (const mat of this.rimMaterials) {
+        this.applyRimCompileHook(mat, enableRim);
+        mat.needsUpdate = true;
+      }
+    }
+
     const targetAniso = this.getTargetAnisotropy();
 
     for (let i = 0; i < this.allTextures.length; i++) {
@@ -287,12 +351,15 @@ export class TextureFactory {
     this.allTextures.length = 0;
     this.sets.clear();
     this.registeredMaterials.clear();
+    this.rimMaterials.clear();
     this.waterNormalCanvas = null;
+    this.waterRippleCanvas = null;
     this.contactShadowTex = null;
     TextureFactory.instance = null;
   }
 
   private getTargetAnisotropy(): number {
+    if (this.isAndroidProfile && this.graphicsMode !== 'high') return 1;
     if (this.graphicsMode === 'high') return 4;
     if (this.graphicsMode === 'normal') return 2;
     return 1;
@@ -302,7 +369,7 @@ export class TextureFactory {
     mat: THREE.MeshStandardMaterial,
     entry: RegisteredMaterialEntry,
   ): void {
-    const enableBump = this.graphicsMode !== 'low';
+    const enableBump = this.shouldEnableBumpMaps(this.graphicsMode, this.isAndroidProfile);
     const nextBump = enableBump ? entry.bumpMap : null;
     const nextBumpScale =
       this.graphicsMode === 'high' ? entry.bumpScale : entry.bumpScale * 0.78;
@@ -690,6 +757,38 @@ export class TextureFactory {
       }
     }
 
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+  }
+
+  /** Lightweight 128x128 tileable soft ripple/caustic albedo tint for Android simple water. */
+  private generateWaterRippleCanvas(size: number): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    const data = img.data;
+    const tau = Math.PI * 2;
+
+    let idx = 0;
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const w1 = Math.sin((u * 3 + v * 2) * tau) * 0.5 + 0.5;
+        const w2 = Math.cos((u * 5 - v * 4) * tau) * 0.5 + 0.5;
+        const crest = Math.pow(w1 * w2, 2.2);
+        const r = clampByte(208 + crest * 47);
+        const g = clampByte(232 + crest * 23);
+        const b = clampByte(242 + crest * 13);
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = 255;
+        idx += 4;
+      }
+    }
     ctx.putImageData(img, 0, 0);
     return canvas;
   }

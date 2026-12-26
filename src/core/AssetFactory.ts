@@ -388,12 +388,17 @@ function createFannedTailParts(colorMain: number, colorTip: number, yPos: number
 export interface PlayerRigParts {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  rollPivot: THREE.Group;
   torsoGroup: THREE.Group;
   headGroup: THREE.Group;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
+  leftElbowPivot: THREE.Group;
+  rightElbowPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftKneePivot: THREE.Group;
+  rightKneePivot: THREE.Group;
   // Separated base human visual groups (hidden cleanly on True Limb Swapping!)
   baseHeadVisual: THREE.Group;
   baseTorsoVisual: THREE.Group;
@@ -930,6 +935,17 @@ export class AssetFactory {
     bodyPivot.name = 'body_pivot';
     root.add(bodyPivot);
 
+    // Center-of-mass rollPivot (y = 0.85) wrapping the entire body + all 5 sockets for authentic tucked combat rolls!
+    const rollPivot = new THREE.Group();
+    rollPivot.name = 'roll_pivot';
+    rollPivot.position.set(0, 0.85, 0);
+    bodyPivot.add(rollPivot);
+
+    const rollInner = new THREE.Group();
+    rollInner.name = 'roll_inner';
+    rollInner.position.set(0, -0.85, 0);
+    rollPivot.add(rollInner);
+
     const defaultTorsoColor = 0x287c72;
     const skinMat = this.createOrganicMaterial(0xebb891, 'cloth', 0.68, 0.02, 0.03);
     const hairMat = this.createOrganicMaterial(0x36241c, 'fur', 0.86, 0.04, 0.09);
@@ -946,12 +962,12 @@ export class AssetFactory {
     pelvis.position.set(0, 0.78, 0);
     pelvis.castShadow = true;
     pelvis.receiveShadow = true;
-    bodyPivot.add(pelvis);
+    rollInner.add(pelvis);
 
     // Torso pivot attached above pelvis (y = 0.88)
     const torsoGroup = new THREE.Group();
     torsoGroup.position.set(0, 0.88, 0);
-    bodyPivot.add(torsoGroup);
+    rollInner.add(torsoGroup);
 
     const baseTorsoVisual = new THREE.Group();
     baseTorsoVisual.name = 'base_torso_visual';
@@ -1045,10 +1061,15 @@ export class AssetFactory {
     const armSleeveMat = rimTex.applyCreatureRimLighting(tunicMat.clone());
     const armSkinMat = rimTex.applyCreatureRimLighting(skinMat.clone());
 
-    // Separated Arm Pivots + Base Human Visuals + Direct Bone Mutation Containers
+    // Separated Arm Pivots + Elbow Bend Pivots + Base Human Visuals + Direct Bone Mutation Containers
     const createArm = (
       side: -1 | 1,
-    ): { pivot: THREE.Group; baseVisual: THREE.Group; mutateMount: THREE.Group } => {
+    ): {
+      pivot: THREE.Group;
+      elbowPivot: THREE.Group;
+      baseVisual: THREE.Group;
+      mutateMount: THREE.Group;
+    } => {
       const pivot = new THREE.Group();
       pivot.position.set(side * 0.315, 0.54, 0);
 
@@ -1066,22 +1087,27 @@ export class AssetFactory {
       upper.castShadow = true;
       baseVisual.add(upper);
 
+      const elbowPivot = new THREE.Group();
+      elbowPivot.name = side < 0 ? 'left_elbow_pivot' : 'right_elbow_pivot';
+      elbowPivot.position.set(side * 0.018, -0.28, 0);
+      baseVisual.add(elbowPivot);
+
       const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.2, 4, 8), armSkinMat);
-      forearm.position.set(side * 0.02, -0.42, 0.015);
+      forearm.position.set(side * 0.002, -0.14, 0.015);
       forearm.castShadow = true;
-      baseVisual.add(forearm);
+      elbowPivot.add(forearm);
 
       const hand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 6), armSkinMat);
       hand.scale.set(0.9, 1.1, 0.95);
-      hand.position.set(side * 0.02, -0.57, 0.025);
+      hand.position.set(side * 0.002, -0.29, 0.025);
       hand.castShadow = true;
-      baseVisual.add(hand);
+      elbowPivot.add(hand);
 
       const mutateMount = new THREE.Group();
       mutateMount.name = side < 0 ? 'arm_mutate_left' : 'arm_mutate_right';
       pivot.add(mutateMount);
 
-      return { pivot, baseVisual, mutateMount };
+      return { pivot, elbowPivot, baseVisual, mutateMount };
     };
 
     const leftArmBuilt = createArm(-1);
@@ -1090,10 +1116,15 @@ export class AssetFactory {
     const rightArmPivot = rightArmBuilt.pivot;
     torsoGroup.add(leftArmPivot, rightArmPivot);
 
-    // Separated Leg Pivots + Base Human Visuals + Direct Bone Mutation Containers
+    // Separated Leg Pivots + Knee Bend Pivots + Base Human Visuals + Direct Bone Mutation Containers
     const createLeg = (
       side: -1 | 1,
-    ): { pivot: THREE.Group; baseVisual: THREE.Group; mutateMount: THREE.Group } => {
+    ): {
+      pivot: THREE.Group;
+      kneePivot: THREE.Group;
+      baseVisual: THREE.Group;
+      mutateMount: THREE.Group;
+    } => {
       const pivot = new THREE.Group();
       pivot.position.set(side * 0.145, 0.72, 0);
 
@@ -1107,31 +1138,36 @@ export class AssetFactory {
       thigh.receiveShadow = true;
       baseVisual.add(thigh);
 
+      const kneePivot = new THREE.Group();
+      kneePivot.name = side < 0 ? 'left_knee_pivot' : 'right_knee_pivot';
+      kneePivot.position.set(0, -0.36, 0);
+      baseVisual.add(kneePivot);
+
       const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.22, 4, 8), bootMat);
-      calf.position.set(0, -0.52, 0);
+      calf.position.set(0, -0.16, 0);
       calf.castShadow = true;
       calf.receiveShadow = true;
-      baseVisual.add(calf);
+      kneePivot.add(calf);
 
       const bootFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.13, 4, 8), bootMat);
       bootFoot.rotation.x = Math.PI / 2;
-      bootFoot.position.set(0, -0.655, 0.055);
+      bootFoot.position.set(0, -0.295, 0.055);
       bootFoot.castShadow = true;
       bootFoot.receiveShadow = true;
-      baseVisual.add(bootFoot);
+      kneePivot.add(bootFoot);
 
       const mutateMount = new THREE.Group();
       mutateMount.name = side < 0 ? 'leg_mutate_left' : 'leg_mutate_right';
       pivot.add(mutateMount);
 
-      return { pivot, baseVisual, mutateMount };
+      return { pivot, kneePivot, baseVisual, mutateMount };
     };
 
     const leftLegBuilt = createLeg(-1);
     const rightLegBuilt = createLeg(1);
     const leftLegPivot = leftLegBuilt.pivot;
     const rightLegPivot = rightLegBuilt.pivot;
-    bodyPivot.add(leftLegPivot, rightLegPivot);
+    rollInner.add(leftLegPivot, rightLegPivot);
 
     // 5 Empty Mutation Sockets
     const socketHead = new THREE.Group();
@@ -1152,7 +1188,7 @@ export class AssetFactory {
     const socketTail = new THREE.Group();
     socketTail.name = 'socket_tail';
     socketTail.position.set(0, 0.78, -0.18);
-    bodyPivot.add(socketTail);
+    rollInner.add(socketTail);
 
     const socketBody = new THREE.Group();
     socketBody.name = 'socket_body';
@@ -1162,12 +1198,17 @@ export class AssetFactory {
     return {
       root,
       bodyPivot,
+      rollPivot,
       torsoGroup,
       headGroup,
       leftArmPivot,
       rightArmPivot,
+      leftElbowPivot: leftArmBuilt.elbowPivot,
+      rightElbowPivot: rightArmBuilt.elbowPivot,
       leftLegPivot,
       rightLegPivot,
+      leftKneePivot: leftLegBuilt.kneePivot,
+      rightKneePivot: rightLegBuilt.kneePivot,
       baseHeadVisual,
       baseTorsoVisual,
       baseLeftArmVisual: leftArmBuilt.baseVisual,

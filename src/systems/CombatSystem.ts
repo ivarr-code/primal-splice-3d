@@ -613,7 +613,7 @@ export class CombatSystem {
     // 1. CRITICAL COUNTER STRIKE (0 stamina cost, micro-lunge, 1.9x guaranteed Crit, 2.6x Stagger, pierces & cracks armor!)
     if (this.counterReadyTimer > 0) {
       const targetYaw = this.computeSoftAimYaw(aimYaw, 7.6);
-      if (!this.player.tryStartAttack(targetYaw, 4, 0.28, 0.28, 17.5)) return;
+      if (!this.player.tryStartAttack(targetYaw, 4, 0.28, 0.28, 17.5, true)) return;
 
       this.counterReadyTimer = 0;
       this.comboStep = 0;

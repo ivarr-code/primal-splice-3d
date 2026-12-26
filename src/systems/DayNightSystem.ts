@@ -137,6 +137,7 @@ export class DayNightSystem {
   private currentPhase: DayPhase = 'day';
   private nightIntensity = 0;
   private envIntensityScale = 1.0;
+  private noEnvCompensation = false;
   private weatherFogMult = 1.0;
   private weatherSunDim = 1.0;
   private weatherStormFactor = 0.0;
@@ -213,6 +214,13 @@ export class DayNightSystem {
   /** Scales procedural PMREM environment reflection intensity for High / Normal / Low presets. */
   setEnvironmentScale(scale: number): void {
     this.envIntensityScale = Math.max(0.15, Math.min(1.2, scale));
+    this.applyLighting();
+  }
+
+  /** Boosts HemisphereLight cleanly when PMREM scene.environment is disabled on Android Normal/Low. */
+  setNoEnvCompensation(active: boolean): void {
+    if (this.noEnvCompensation === active) return;
+    this.noEnvCompensation = active;
     this.applyLighting();
   }
 
@@ -384,7 +392,7 @@ export class DayNightSystem {
     this.sunLight.intensity = sunInt;
     this.hemiLight.color.copy(this.tmpHemiSky);
     this.hemiLight.groundColor.copy(this.tmpHemiGround);
-    this.hemiLight.intensity = hemiInt;
+    this.hemiLight.intensity = this.noEnvCompensation ? hemiInt * 1.38 : hemiInt;
 
     // Sync global creature Rim Lighting with Sun/Moon tint & intensity
     TextureFactory.getInstance().setRimLightFromSky(

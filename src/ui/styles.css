@@ -4734,3 +4734,99 @@ body,
     gap: 8px;
   }
 }
+
+/* ============================================================================
+ * MOBILE & ANDROID COMPOSITOR OPTIMIZATION (ZERO backdrop-filter: blur()!)
+ * Eliminates expensive Chrome Android framebuffer readback while keeping HUD crisp.
+ * ============================================================================ */
+@media (pointer: coarse) {
+  #app *,
+  .hud-panel,
+  .hud-defeat-overlay,
+  .touch-btn,
+  .touch-skill-btn,
+  .joystick-base,
+  .purge-modal-overlay,
+  .start-overlay,
+  .rank-modal-overlay,
+  .settings-modal-overlay,
+  .codex-modal-overlay,
+  .victory-modal-overlay,
+  .rotate-overlay,
+  .cutscene-banner,
+  .cutscene-skip-btn {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .hud-panel,
+  .cutscene-banner {
+    background: rgba(10, 18, 24, 0.86);
+    border-color: rgba(148, 184, 206, 0.28);
+  }
+
+  .hud-defeat-overlay,
+  .purge-modal-overlay,
+  .start-overlay,
+  .rank-modal-overlay,
+  .settings-modal-overlay,
+  .codex-modal-overlay,
+  .victory-modal-overlay,
+  .rotate-overlay {
+    background: rgba(5, 11, 16, 0.86);
+  }
+
+  .joystick-base {
+    background: rgba(10, 18, 24, 0.72);
+    border-color: rgba(255, 255, 255, 0.34);
+  }
+
+  .touch-btn {
+    background: rgba(10, 18, 24, 0.84);
+  }
+}
+
+body.is-android #app *,
+body.is-android .hud-panel,
+body.is-android .hud-defeat-overlay,
+body.is-android .touch-btn,
+body.is-android .touch-skill-btn,
+body.is-android .joystick-base,
+body.is-android .purge-modal-overlay,
+body.is-android .start-overlay,
+body.is-android .rank-modal-overlay,
+body.is-android .settings-modal-overlay,
+body.is-android .codex-modal-overlay,
+body.is-android .victory-modal-overlay,
+body.is-android .rotate-overlay,
+body.is-android .cutscene-banner,
+body.is-android .cutscene-skip-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.is-android .hud-panel,
+body.is-android .cutscene-banner {
+  background: rgba(10, 18, 24, 0.88);
+  border-color: rgba(148, 184, 206, 0.3);
+}
+
+body.is-android .hud-defeat-overlay,
+body.is-android .purge-modal-overlay,
+body.is-android .start-overlay,
+body.is-android .rank-modal-overlay,
+body.is-android .settings-modal-overlay,
+body.is-android .codex-modal-overlay,
+body.is-android .victory-modal-overlay,
+body.is-android .rotate-overlay {
+  background: rgba(5, 11, 16, 0.88);
+}
+
+body.is-android .joystick-base {
+  background: rgba(10, 18, 24, 0.74);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+body.is-android .touch-btn {
+  background: rgba(10, 18, 24, 0.86);
+}

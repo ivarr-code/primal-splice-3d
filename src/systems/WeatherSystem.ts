@@ -115,8 +115,18 @@ export class WeatherSystem {
   }
 
   /** Adapts pooled particle density so iOS & Android maintain steady 60 FPS during storms. */
-  setGraphicsMode(mode: GraphicsMode): void {
-    this.activeParticleCap = mode === 'high' ? 450 : mode === 'normal' ? 160 : 70;
+  setGraphicsMode(mode: GraphicsMode, isAndroid = false, maxCapOverride?: number): void {
+    const baseCap = isAndroid
+      ? mode === 'low'
+        ? 36
+        : 65
+      : mode === 'high'
+        ? 450
+        : mode === 'normal'
+          ? 160
+          : 70;
+    this.activeParticleCap =
+      maxCapOverride !== undefined ? Math.min(baseCap, maxCapOverride) : baseCap;
   }
 
   /** Used by Daily Challenge "Badai Petir Ekstrem" modifier. */
